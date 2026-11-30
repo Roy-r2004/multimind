@@ -64,6 +64,12 @@ async def _bootstrap() -> None:
         [sys.executable, "-m", "scripts.seed"],
         required=False,
     )
+    # One seed per org slug in PROTOCOL_BUILDER_ORG_SLUGS; no-op once seeded.
+    _run(
+        "seed Protocol Builder (prompts, fixed documents, alcohol example)",
+        [sys.executable, "-m", "scripts.seed_protocol_builder"],
+        required=False,
+    )
     if os.environ.get("SEED_AUSTRIA_CENSUS_DEMO", "true").lower() != "false":
         _run(
             "seed Austria census demo",
