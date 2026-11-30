@@ -20,6 +20,7 @@ import { Route as LoginRouteImport } from './routes/login'
 import { Route as ChatRouteImport } from './routes/chat'
 import { Route as BrainRouteImport } from './routes/brain'
 import { Route as ScrapingRouteRouteImport } from './routes/scraping.route'
+import { Route as ProtocolBuilderRouteRouteImport } from './routes/protocol-builder.route'
 import { Route as ProjectsRouteRouteImport } from './routes/projects.route'
 import { Route as MapsRouteRouteImport } from './routes/maps.route'
 import { Route as LibraryRouteRouteImport } from './routes/library.route'
@@ -27,6 +28,7 @@ import { Route as LessonsRouteRouteImport } from './routes/lessons.route'
 import { Route as AdminRouteRouteImport } from './routes/admin/route'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as ScrapingIndexRouteImport } from './routes/scraping.index'
+import { Route as ProtocolBuilderIndexRouteImport } from './routes/protocol-builder.index'
 import { Route as ProjectsIndexRouteImport } from './routes/projects.index'
 import { Route as MapsIndexRouteImport } from './routes/maps.index'
 import { Route as LibraryIndexRouteImport } from './routes/library.index'
@@ -34,13 +36,14 @@ import { Route as LessonsIndexRouteImport } from './routes/lessons.index'
 import { Route as AdminIndexRouteImport } from './routes/admin/index'
 import { Route as SharedTokenRouteImport } from './routes/shared.$token'
 import { Route as ScrapingNewRouteImport } from './routes/scraping.new'
+import { Route as ProtocolBuilderAddictionIdRouteImport } from './routes/protocol-builder.$addictionId'
 import { Route as ProjectsIdRouteImport } from './routes/projects.$id'
 import { Route as MapsNewRouteImport } from './routes/maps.new'
 import { Route as MapsGosomRouteImport } from './routes/maps.gosom'
 import { Route as MapsRunIdRouteImport } from './routes/maps.$runId'
 import { Route as LibraryItemIdRouteImport } from './routes/library.$itemId'
 import { Route as LessonsIdRouteImport } from './routes/lessons.$id'
-import { Route as ChatHistoryRouteImport } from './routes/chat.history'
+import { Route as ChatHistoryRouteImport } from './routes/chat_.history'
 import { Route as AdminUsersRouteImport } from './routes/admin/users'
 import { Route as AdminUsageRouteImport } from './routes/admin/usage'
 import { Route as AdminSecurityRouteImport } from './routes/admin/security'
@@ -118,6 +121,11 @@ const ScrapingRouteRoute = ScrapingRouteRouteImport.update({
   path: '/scraping',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ProtocolBuilderRouteRoute = ProtocolBuilderRouteRouteImport.update({
+  id: '/protocol-builder',
+  path: '/protocol-builder',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ProjectsRouteRoute = ProjectsRouteRouteImport.update({
   id: '/projects',
   path: '/projects',
@@ -152,6 +160,11 @@ const ScrapingIndexRoute = ScrapingIndexRouteImport.update({
   id: '/',
   path: '/',
   getParentRoute: () => ScrapingRouteRoute,
+} as any)
+const ProtocolBuilderIndexRoute = ProtocolBuilderIndexRouteImport.update({
+  id: '/',
+  path: '/',
+  getParentRoute: () => ProtocolBuilderRouteRoute,
 } as any)
 const ProjectsIndexRoute = ProjectsIndexRouteImport.update({
   id: '/',
@@ -188,6 +201,12 @@ const ScrapingNewRoute = ScrapingNewRouteImport.update({
   path: '/new',
   getParentRoute: () => ScrapingRouteRoute,
 } as any)
+const ProtocolBuilderAddictionIdRoute =
+  ProtocolBuilderAddictionIdRouteImport.update({
+    id: '/$addictionId',
+    path: '/$addictionId',
+    getParentRoute: () => ProtocolBuilderRouteRoute,
+  } as any)
 const ProjectsIdRoute = ProjectsIdRouteImport.update({
   id: '/$id',
   path: '/$id',
@@ -219,9 +238,9 @@ const LessonsIdRoute = LessonsIdRouteImport.update({
   getParentRoute: () => LessonsRouteRoute,
 } as any)
 const ChatHistoryRoute = ChatHistoryRouteImport.update({
-  id: '/history',
-  path: '/history',
-  getParentRoute: () => ChatRoute,
+  id: '/chat_/history',
+  path: '/chat/history',
+  getParentRoute: () => rootRouteImport,
 } as any)
 const AdminUsersRoute = AdminUsersRouteImport.update({
   id: '/users',
@@ -341,9 +360,10 @@ export interface FileRoutesByFullPath {
   '/library': typeof LibraryRouteRouteWithChildren
   '/maps': typeof MapsRouteRouteWithChildren
   '/projects': typeof ProjectsRouteRouteWithChildren
+  '/protocol-builder': typeof ProtocolBuilderRouteRouteWithChildren
   '/scraping': typeof ScrapingRouteRouteWithChildren
   '/brain': typeof BrainRoute
-  '/chat': typeof ChatRouteWithChildren
+  '/chat': typeof ChatRoute
   '/login': typeof LoginRoute
   '/model-sets': typeof ModelSetsRoute
   '/playbooks': typeof PlaybooksRoute
@@ -370,6 +390,7 @@ export interface FileRoutesByFullPath {
   '/maps/gosom': typeof MapsGosomRoute
   '/maps/new': typeof MapsNewRoute
   '/projects/$id': typeof ProjectsIdRoute
+  '/protocol-builder/$addictionId': typeof ProtocolBuilderAddictionIdRoute
   '/scraping/new': typeof ScrapingNewRoute
   '/shared/$token': typeof SharedTokenRoute
   '/admin/': typeof AdminIndexRoute
@@ -377,6 +398,7 @@ export interface FileRoutesByFullPath {
   '/library/': typeof LibraryIndexRoute
   '/maps/': typeof MapsIndexRoute
   '/projects/': typeof ProjectsIndexRoute
+  '/protocol-builder/': typeof ProtocolBuilderIndexRoute
   '/scraping/': typeof ScrapingIndexRoute
   '/scraping/$missionId/runs': typeof ScrapingMissionIdRunsRouteRouteWithChildren
   '/admin/chats/$chatId': typeof AdminChatsChatIdRoute
@@ -392,7 +414,7 @@ export interface FileRoutesByFullPath {
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/brain': typeof BrainRoute
-  '/chat': typeof ChatRouteWithChildren
+  '/chat': typeof ChatRoute
   '/login': typeof LoginRoute
   '/model-sets': typeof ModelSetsRoute
   '/playbooks': typeof PlaybooksRoute
@@ -418,6 +440,7 @@ export interface FileRoutesByTo {
   '/maps/gosom': typeof MapsGosomRoute
   '/maps/new': typeof MapsNewRoute
   '/projects/$id': typeof ProjectsIdRoute
+  '/protocol-builder/$addictionId': typeof ProtocolBuilderAddictionIdRoute
   '/scraping/new': typeof ScrapingNewRoute
   '/shared/$token': typeof SharedTokenRoute
   '/admin': typeof AdminIndexRoute
@@ -425,6 +448,7 @@ export interface FileRoutesByTo {
   '/library': typeof LibraryIndexRoute
   '/maps': typeof MapsIndexRoute
   '/projects': typeof ProjectsIndexRoute
+  '/protocol-builder': typeof ProtocolBuilderIndexRoute
   '/scraping': typeof ScrapingIndexRoute
   '/admin/chats/$chatId': typeof AdminChatsChatIdRoute
   '/admin/maps/$runId': typeof AdminMapsRunIdRoute
@@ -444,9 +468,10 @@ export interface FileRoutesById {
   '/library': typeof LibraryRouteRouteWithChildren
   '/maps': typeof MapsRouteRouteWithChildren
   '/projects': typeof ProjectsRouteRouteWithChildren
+  '/protocol-builder': typeof ProtocolBuilderRouteRouteWithChildren
   '/scraping': typeof ScrapingRouteRouteWithChildren
   '/brain': typeof BrainRoute
-  '/chat': typeof ChatRouteWithChildren
+  '/chat': typeof ChatRoute
   '/login': typeof LoginRoute
   '/model-sets': typeof ModelSetsRoute
   '/playbooks': typeof PlaybooksRoute
@@ -466,13 +491,14 @@ export interface FileRoutesById {
   '/admin/security': typeof AdminSecurityRoute
   '/admin/usage': typeof AdminUsageRoute
   '/admin/users': typeof AdminUsersRouteWithChildren
-  '/chat/history': typeof ChatHistoryRoute
+  '/chat_/history': typeof ChatHistoryRoute
   '/lessons/$id': typeof LessonsIdRoute
   '/library/$itemId': typeof LibraryItemIdRoute
   '/maps/$runId': typeof MapsRunIdRoute
   '/maps/gosom': typeof MapsGosomRoute
   '/maps/new': typeof MapsNewRoute
   '/projects/$id': typeof ProjectsIdRoute
+  '/protocol-builder/$addictionId': typeof ProtocolBuilderAddictionIdRoute
   '/scraping/new': typeof ScrapingNewRoute
   '/shared/$token': typeof SharedTokenRoute
   '/admin/': typeof AdminIndexRoute
@@ -480,6 +506,7 @@ export interface FileRoutesById {
   '/library/': typeof LibraryIndexRoute
   '/maps/': typeof MapsIndexRoute
   '/projects/': typeof ProjectsIndexRoute
+  '/protocol-builder/': typeof ProtocolBuilderIndexRoute
   '/scraping/': typeof ScrapingIndexRoute
   '/scraping/$missionId/runs': typeof ScrapingMissionIdRunsRouteRouteWithChildren
   '/admin/chats/$chatId': typeof AdminChatsChatIdRoute
@@ -501,6 +528,7 @@ export interface FileRouteTypes {
     | '/library'
     | '/maps'
     | '/projects'
+    | '/protocol-builder'
     | '/scraping'
     | '/brain'
     | '/chat'
@@ -530,6 +558,7 @@ export interface FileRouteTypes {
     | '/maps/gosom'
     | '/maps/new'
     | '/projects/$id'
+    | '/protocol-builder/$addictionId'
     | '/scraping/new'
     | '/shared/$token'
     | '/admin/'
@@ -537,6 +566,7 @@ export interface FileRouteTypes {
     | '/library/'
     | '/maps/'
     | '/projects/'
+    | '/protocol-builder/'
     | '/scraping/'
     | '/scraping/$missionId/runs'
     | '/admin/chats/$chatId'
@@ -578,6 +608,7 @@ export interface FileRouteTypes {
     | '/maps/gosom'
     | '/maps/new'
     | '/projects/$id'
+    | '/protocol-builder/$addictionId'
     | '/scraping/new'
     | '/shared/$token'
     | '/admin'
@@ -585,6 +616,7 @@ export interface FileRouteTypes {
     | '/library'
     | '/maps'
     | '/projects'
+    | '/protocol-builder'
     | '/scraping'
     | '/admin/chats/$chatId'
     | '/admin/maps/$runId'
@@ -603,6 +635,7 @@ export interface FileRouteTypes {
     | '/library'
     | '/maps'
     | '/projects'
+    | '/protocol-builder'
     | '/scraping'
     | '/brain'
     | '/chat'
@@ -625,13 +658,14 @@ export interface FileRouteTypes {
     | '/admin/security'
     | '/admin/usage'
     | '/admin/users'
-    | '/chat/history'
+    | '/chat_/history'
     | '/lessons/$id'
     | '/library/$itemId'
     | '/maps/$runId'
     | '/maps/gosom'
     | '/maps/new'
     | '/projects/$id'
+    | '/protocol-builder/$addictionId'
     | '/scraping/new'
     | '/shared/$token'
     | '/admin/'
@@ -639,6 +673,7 @@ export interface FileRouteTypes {
     | '/library/'
     | '/maps/'
     | '/projects/'
+    | '/protocol-builder/'
     | '/scraping/'
     | '/scraping/$missionId/runs'
     | '/admin/chats/$chatId'
@@ -659,9 +694,10 @@ export interface RootRouteChildren {
   LibraryRouteRoute: typeof LibraryRouteRouteWithChildren
   MapsRouteRoute: typeof MapsRouteRouteWithChildren
   ProjectsRouteRoute: typeof ProjectsRouteRouteWithChildren
+  ProtocolBuilderRouteRoute: typeof ProtocolBuilderRouteRouteWithChildren
   ScrapingRouteRoute: typeof ScrapingRouteRouteWithChildren
   BrainRoute: typeof BrainRoute
-  ChatRoute: typeof ChatRouteWithChildren
+  ChatRoute: typeof ChatRoute
   LoginRoute: typeof LoginRoute
   ModelSetsRoute: typeof ModelSetsRoute
   PlaybooksRoute: typeof PlaybooksRoute
@@ -670,6 +706,7 @@ export interface RootRouteChildren {
   SavedVerdictsRoute: typeof SavedVerdictsRoute
   SettingsRoute: typeof SettingsRoute
   TemplatesRoute: typeof TemplatesRoute
+  ChatHistoryRoute: typeof ChatHistoryRoute
   SharedTokenRoute: typeof SharedTokenRoute
 }
 
@@ -752,6 +789,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ScrapingRouteRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/protocol-builder': {
+      id: '/protocol-builder'
+      path: '/protocol-builder'
+      fullPath: '/protocol-builder'
+      preLoaderRoute: typeof ProtocolBuilderRouteRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/projects': {
       id: '/projects'
       path: '/projects'
@@ -800,6 +844,13 @@ declare module '@tanstack/react-router' {
       fullPath: '/scraping/'
       preLoaderRoute: typeof ScrapingIndexRouteImport
       parentRoute: typeof ScrapingRouteRoute
+    }
+    '/protocol-builder/': {
+      id: '/protocol-builder/'
+      path: '/'
+      fullPath: '/protocol-builder/'
+      preLoaderRoute: typeof ProtocolBuilderIndexRouteImport
+      parentRoute: typeof ProtocolBuilderRouteRoute
     }
     '/projects/': {
       id: '/projects/'
@@ -850,6 +901,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ScrapingNewRouteImport
       parentRoute: typeof ScrapingRouteRoute
     }
+    '/protocol-builder/$addictionId': {
+      id: '/protocol-builder/$addictionId'
+      path: '/$addictionId'
+      fullPath: '/protocol-builder/$addictionId'
+      preLoaderRoute: typeof ProtocolBuilderAddictionIdRouteImport
+      parentRoute: typeof ProtocolBuilderRouteRoute
+    }
     '/projects/$id': {
       id: '/projects/$id'
       path: '/$id'
@@ -892,12 +950,12 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof LessonsIdRouteImport
       parentRoute: typeof LessonsRouteRoute
     }
-    '/chat/history': {
-      id: '/chat/history'
-      path: '/history'
+    '/chat_/history': {
+      id: '/chat_/history'
+      path: '/chat/history'
       fullPath: '/chat/history'
       preLoaderRoute: typeof ChatHistoryRouteImport
-      parentRoute: typeof ChatRoute
+      parentRoute: typeof rootRouteImport
     }
     '/admin/users': {
       id: '/admin/users'
@@ -1169,6 +1227,19 @@ const ProjectsRouteRouteWithChildren = ProjectsRouteRoute._addFileChildren(
   ProjectsRouteRouteChildren,
 )
 
+interface ProtocolBuilderRouteRouteChildren {
+  ProtocolBuilderAddictionIdRoute: typeof ProtocolBuilderAddictionIdRoute
+  ProtocolBuilderIndexRoute: typeof ProtocolBuilderIndexRoute
+}
+
+const ProtocolBuilderRouteRouteChildren: ProtocolBuilderRouteRouteChildren = {
+  ProtocolBuilderAddictionIdRoute: ProtocolBuilderAddictionIdRoute,
+  ProtocolBuilderIndexRoute: ProtocolBuilderIndexRoute,
+}
+
+const ProtocolBuilderRouteRouteWithChildren =
+  ProtocolBuilderRouteRoute._addFileChildren(ProtocolBuilderRouteRouteChildren)
+
 interface ScrapingMissionIdRunsRouteRouteChildren {
   ScrapingMissionIdRunsRunIdRoute: typeof ScrapingMissionIdRunsRunIdRoute
   ScrapingMissionIdRunsIndexRoute: typeof ScrapingMissionIdRunsIndexRoute
@@ -1223,16 +1294,6 @@ const ScrapingRouteRouteWithChildren = ScrapingRouteRoute._addFileChildren(
   ScrapingRouteRouteChildren,
 )
 
-interface ChatRouteChildren {
-  ChatHistoryRoute: typeof ChatHistoryRoute
-}
-
-const ChatRouteChildren: ChatRouteChildren = {
-  ChatHistoryRoute: ChatHistoryRoute,
-}
-
-const ChatRouteWithChildren = ChatRoute._addFileChildren(ChatRouteChildren)
-
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   AdminRouteRoute: AdminRouteRouteWithChildren,
@@ -1240,9 +1301,10 @@ const rootRouteChildren: RootRouteChildren = {
   LibraryRouteRoute: LibraryRouteRouteWithChildren,
   MapsRouteRoute: MapsRouteRouteWithChildren,
   ProjectsRouteRoute: ProjectsRouteRouteWithChildren,
+  ProtocolBuilderRouteRoute: ProtocolBuilderRouteRouteWithChildren,
   ScrapingRouteRoute: ScrapingRouteRouteWithChildren,
   BrainRoute: BrainRoute,
-  ChatRoute: ChatRouteWithChildren,
+  ChatRoute: ChatRoute,
   LoginRoute: LoginRoute,
   ModelSetsRoute: ModelSetsRoute,
   PlaybooksRoute: PlaybooksRoute,
@@ -1251,6 +1313,7 @@ const rootRouteChildren: RootRouteChildren = {
   SavedVerdictsRoute: SavedVerdictsRoute,
   SettingsRoute: SettingsRoute,
   TemplatesRoute: TemplatesRoute,
+  ChatHistoryRoute: ChatHistoryRoute,
   SharedTokenRoute: SharedTokenRoute,
 }
 export const routeTree = rootRouteImport

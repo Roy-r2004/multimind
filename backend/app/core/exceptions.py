@@ -39,6 +39,13 @@ class ConflictError(AppError):
         super().__init__(message, code="CONFLICT", details=details)
 
 
+class UnprocessableError(AppError):
+    """Well-formed request whose content cannot be used (HTTP 422)."""
+
+    def __init__(self, message: str, details: Any = None) -> None:
+        super().__init__(message, code="UNPROCESSABLE", details=details)
+
+
 class InternalServerError(AppError):
     def __init__(self, message: str = "Internal server error") -> None:
         super().__init__(message, code="INTERNAL_ERROR")

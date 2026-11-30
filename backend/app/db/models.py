@@ -3751,3 +3751,136 @@ class GosomHealthState(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     restart_exhausted: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     restart_exhausted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     restart_exhausted_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+# ---------------------------------------------------------------------------
+# Protocol Builder (app/protocols): per-addiction framework and resource plan,
+# generated part by part from versioned prompt templates, corrected by the user,
+# with learned rules applied to later runs.
+# ---------------------------------------------------------------------------
+
+
+class ProtocolAddiction(Base, UUIDPrimaryKeyMixin, TimestampMixin):
+    """One addiction the user studies; Alcohol is the seeded, fixed example."""
+
+    __tablename__ = "protocol_addictions"
+    __table_args__ = (Index("ix_protocol_addictions_org_id", "org_id"),)
+
+    org_id: Mapped[str] = UuidFK("organizations")
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    is_example: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    position: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    created_by: Mapped[str] = UuidFK("users")
+
+
+class ProtocolPrompt(Base, UUIDPrimaryKeyMixin, TimestampMixin):
+    """Versioned prompt template ("framework" or "resource_plan"); never edited in place."""
+
+    __tablename__ = "protocol_prompts"
+    __table_args__ = (
+        UniqueConstraint("org_id", "kind", "version", name="uq_protocol_prompt_org_kind_version"),
+    )
+
+    org_id: Mapped[str] = UuidFK("organizations")
+    kind: Mapped[str] = mapped_column(String(32), nullable=False)
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    text: Mapped[str] = mapped_column(Text, nullable=False)
+    created_by: Mapped[str] = UuidFK("users")
+
+
+class ProtocolFile(Base, UUIDPrimaryKeyMixin, TimestampMixin):
+    """Fixed documents (causes, conditions), the alcohol example, and per-addiction extras."""
+
+    __tablename__ = "protocol_files"
+    __table_args__ = (
+        Index("ix_protocol_files_org_role", "org_id", "role"),
+        Index("ix_protocol_files_addiction_id", "addiction_id"),
+    )
+
+    org_id: Mapped[str] = UuidFK("organizations")
+    role: Mapped[str] = mapped_column(String(32), nullable=False)
+    addiction_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("protocol_addictions.id", ondelete="CASCADE"), nullable=True
+    )
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    content_text: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    created_by: Mapped[str | None] = UuidFK("users", nullable=True)
+
+
+class ProtocolDocument(Base, UUIDPrimaryKeyMixin, TimestampMixin):
+    """One version of a framework or resource plan for one addiction.
+
+    ``parts_json`` holds the generated parts (intro, 13 categories, closing) so a
+    restarted worker resumes from the parts already marked ``done``.
+    """
+
+    __tablename__ = "protocol_documents"
+    __table_args__ = (
+        UniqueConstraint(
+            "addiction_id", "kind", "version", name="uq_protocol_document_addiction_kind_version"
+        ),
+        Index("ix_protocol_documents_org_status", "org_id", "status"),
+    )
+
+    org_id: Mapped[str] = UuidFK("organizations")
+    addiction_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("protocol_addictions.id", ondelete="CASCADE"), nullable=False
+    )
+    kind: Mapped[str] = mapped_column(String(32), nullable=False)
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    status: Mapped[str] = mapped_column(String(32), default="queued", nullable=False)
+    prompt_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    model_id: Mapped[str] = mapped_column(String(128), default="", nullable=False)
+    content_markdown: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    parts_json: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list, nullable=False)
+    progress_done: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    progress_total: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    cost_usd: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    parent_document_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    created_by: Mapped[str] = UuidFK("users")
+    approved_by: Mapped[str | None] = UuidFK("users", nullable=True)
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class ProtocolCorrection(Base, UUIDPrimaryKeyMixin, TimestampMixin):
+    """A typed or dictated correction to one document version."""
+
+    __tablename__ = "protocol_corrections"
+    __table_args__ = (
+        Index("ix_protocol_corrections_document_id", "document_id"),
+        Index("ix_protocol_corrections_org_status", "org_id", "status"),
+    )
+
+    org_id: Mapped[str] = UuidFK("organizations")
+    document_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("protocol_documents.id", ondelete="CASCADE"), nullable=False
+    )
+    text: Mapped[str] = mapped_column(Text, nullable=False)
+    source: Mapped[str] = mapped_column(String(16), default="text", nullable=False)
+    status: Mapped[str] = mapped_column(String(32), default="queued", nullable=False)
+    result_document_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    rule_suggestion: Mapped[str | None] = mapped_column(Text, nullable=True)
+    rule_decision: Mapped[str] = mapped_column(String(16), default="pending", nullable=False)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_by: Mapped[str] = UuidFK("users")
+
+
+class ProtocolRule(Base, UUIDPrimaryKeyMixin, TimestampMixin):
+    """A rule learned from a correction, applied to every later run.
+
+    ``scope="global"`` applies to all addictions; ``scope="addiction"`` only to
+    ``addiction_id``. For global rules ``addiction_id`` records where it was learned.
+    """
+
+    __tablename__ = "protocol_rules"
+    __table_args__ = (Index("ix_protocol_rules_org_active", "org_id", "is_active"),)
+
+    org_id: Mapped[str] = UuidFK("organizations")
+    text: Mapped[str] = mapped_column(Text, nullable=False)
+    scope: Mapped[str] = mapped_column(String(16), nullable=False)
+    addiction_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    source_correction_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    created_by: Mapped[str] = UuidFK("users")

@@ -105,6 +105,7 @@ def create_app() -> FastAPI:
             "VALIDATION_ERROR": 400,
             "BAD_REQUEST": 400,
             "CONFLICT": 409,
+            "UNPROCESSABLE": 422,
             "INTERNAL_ERROR": 500,
             "LLM_NOT_CONFIGURED": 503,
             "TRANSCRIPTION_DISABLED": 503,
