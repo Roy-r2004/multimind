@@ -19,8 +19,11 @@ only; full text is loaded for the current documents the workspace shows.
 
 from __future__ import annotations
 
+import asyncio
+import re
 from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime
+from io import BytesIO
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +32,7 @@ from sqlalchemy import delete, func, inspect, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
+from starlette.datastructures import Headers
 
 from app.core.config import get_settings
 from app.core.dependencies import AuthContext
@@ -73,6 +77,7 @@ from app.protocols.constants import (
     document_label,
     parts_for,
 )
+from app.protocols.docx_export import markdown_to_docx
 from app.protocols.generation import approved_framework_for
 from app.schemas.protocol_builder import (
     AddictionDetail,
@@ -88,6 +93,7 @@ from app.schemas.protocol_builder import (
     PromptsOut,
     RuleOut,
 )
+from app.services.attachment_types import DOCX_CONTENT_TYPE
 from app.services.chat_attachment_storage import cleanup_path, stream_upload_to_temp_file
 from app.services.chat_attachment_text import extract_attachment_text_from_path
 from app.services.library_service import library_service
@@ -97,6 +103,7 @@ logger = get_logger(__name__)
 ALLOWED_UPLOAD_EXTENSIONS = (".txt", ".md", ".docx")
 CORRECTABLE_STATUSES = (DOC_READY, DOC_INCOMPLETE, DOC_APPROVED)
 RULE_ALREADY_DECIDED = "This correction's rule was already decided."
+_FILENAME_UNSAFE = re.compile(r'[\\/:*?"<>|\x00-\x1f]+')
 
 
 # --------------------------------------------------------------------------- lookups
@@ -748,6 +755,68 @@ async def get_document(db: AsyncSession, auth: AuthContext, document_id: str) ->
     return document_out(doc, await _user_names(db, [doc.approved_by]))
 
 
+def _document_title(addiction: ProtocolAddiction, doc: ProtocolDocument) -> str:
+    return f"{addiction.name} — {document_label(doc.kind)} v{doc.version}"
+
+
+def _document_markdown(doc: ProtocolDocument) -> str:
+    """The assembled text (what the Library gets on approval); before a run has finished
+    and assembled it, the parts written so far."""
+    if (doc.content_markdown or "").strip():
+        return doc.content_markdown
+    return "\n\n".join(
+        str(part.get("markdown") or "").strip()
+        for part in (doc.parts_json or [])
+        if isinstance(part, dict) and str(part.get("markdown") or "").strip()
+    )
+
+
+def _word_filename(addiction: ProtocolAddiction, doc: ProtocolDocument) -> str:
+    name = " ".join(_FILENAME_UNSAFE.sub(" ", addiction.name).split()) or "Protocol"
+    return f"{name} - {document_label(doc.kind)} v{doc.version}.docx"
+
+
+async def export_document_docx(
+    db: AsyncSession, auth: AuthContext, document_id: str
+) -> tuple[bytes, str]:
+    """Any version of a document as an A3 Word file, with its download filename."""
+    doc = await _get_document(db, auth, document_id)
+    addiction = await _get_addiction(db, auth, doc.addiction_id)
+    title, markdown = _document_title(addiction, doc), _document_markdown(doc)
+    data = await asyncio.to_thread(
+        markdown_to_docx, markdown, title=title, landscape=doc.kind == KIND_RESOURCE_PLAN
+    )
+    return data, _word_filename(addiction, doc)
+
+
+async def _save_word_copy(
+    db: AsyncSession,
+    auth: AuthContext,
+    *,
+    document_id: str,
+    markdown: str,
+    title: str,
+    filename: str,
+    label_names: list[str],
+    landscape: bool,
+) -> None:
+    """File the approved document in the Library as .docx too. Best effort: the approval
+    is already committed, so a failure here is logged and the Markdown copy stands."""
+    try:
+        data = await asyncio.to_thread(
+            markdown_to_docx, markdown, title=title, landscape=landscape
+        )
+        upload = UploadFile(
+            BytesIO(data), filename=filename, headers=Headers({"content-type": DOCX_CONTENT_TYPE})
+        )
+        await library_service.upload_file(
+            db, auth, upload, title=f"{title} (Word)", label_names=label_names
+        )
+    except Exception:  # noqa: BLE001 — the Word copy must never undo an approval
+        logger.warning("protocol_word_copy_failed", document_id=document_id, exc_info=True)
+        await db.rollback()
+
+
 async def approve_document(db: AsyncSession, auth: AuthContext, document_id: str) -> DocumentOut:
     doc = await _get_document(db, auth, document_id)
     addiction = await _get_addiction(db, auth, doc.addiction_id, lock=True)
@@ -775,14 +844,23 @@ async def approve_document(db: AsyncSession, auth: AuthContext, document_id: str
     doc.approved_at = datetime.now(UTC)
     await db.flush()
 
+    # Read before the Library calls: a failed Word copy rolls back, expiring loaded rows.
+    title = _document_title(addiction, doc)
+    labels = ["Protocol Builder", addiction.name]
+    markdown = _document_markdown(doc)
+    word_copy = {
+        "document_id": doc.id,
+        "markdown": markdown,
+        "title": title,
+        "filename": _word_filename(addiction, doc),
+        "label_names": labels,
+        "landscape": doc.kind == KIND_RESOURCE_PLAN,
+    }
     # Commits the approval together with the Library item.
     await library_service.create_document(
-        db,
-        auth,
-        title=f"{addiction.name} — {document_label(doc.kind)} v{doc.version}",
-        content_text=doc.content_markdown or "",
-        label_names=["Protocol Builder", addiction.name],
+        db, auth, title=title, content_text=markdown, label_names=labels
     )
+    await _save_word_copy(db, auth, **word_copy)
     await db.refresh(doc)
     return document_out(doc, await _user_names(db, [doc.approved_by]))
 
