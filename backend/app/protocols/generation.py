@@ -7,13 +7,20 @@ a worker restart resumes from the parts already ``done`` instead of starting ove
 
 Jobs claim their row with a conditional UPDATE (``queued`` → ``generating`` /
 ``applying``), so a duplicate delivery of the same job is a no-op.
+
+ARQ cancels a job (``asyncio.CancelledError``) both when it reaches the worker's job
+timeout and when the worker shuts down (e.g. a redeploy). A timed-out run is marked
+``failed`` so the user can retry it; a run cancelled earlier is a shutdown and keeps its
+running status, so the next worker's startup re-queue resumes it.
 """
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import json
 import re
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -22,6 +29,7 @@ from typing import Any
 from sqlalchemy import case, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import get_settings
 from app.core.exceptions import NotFoundError
 from app.core.logging import get_logger
 from app.db.models import (
@@ -47,6 +55,7 @@ from app.protocols.constants import (
     CORRECTION_APPLYING,
     CORRECTION_FAILED,
     CORRECTION_QUEUED,
+    DOC_APPROVED,
     DOC_FAILED,
     DOC_GENERATING,
     DOC_INCOMPLETE,
@@ -79,6 +88,15 @@ CompleteFn = Callable[..., Awaitable[LLMResponse]]
 
 MAX_TOKENS = 32000
 CALL_TIMEOUT_SECONDS = 900
+
+JOB_TIMEOUT_ERROR = "The run was stopped because it took too long. Retry to continue."
+# ARQ's timeout clock starts just before the job does; a cancel this close to it is the timeout.
+JOB_TIMEOUT_MARGIN_SECONDS = 60
+
+
+def _reached_job_timeout(started: float) -> bool:
+    limit = get_settings().protocol_worker_job_timeout_seconds
+    return time.monotonic() - started >= limit - JOB_TIMEOUT_MARGIN_SECONDS
 
 
 def _default_complete() -> CompleteFn:
@@ -308,18 +326,30 @@ async def _produce_part(
     instruction: str,
     expected: list[str],
 ) -> tuple[dict[str, Any], float]:
-    """One call plus at most one retry; never accepts cut-off output as done."""
+    """One call plus at most one retry; never accepts cut-off output as done.
+
+    The better answer is kept: fewer missing IDs, then not cut off; a tie keeps the first.
+    If the retry call itself fails, the first answer (and its cost) is kept as incomplete.
+    """
     cost = 0.0
     best: tuple[str, list[str], list[str], bool] | None = None  # text, found, missing, cut off
     user = instruction
     for attempt in range(2):
-        response = await _call(complete, system=ctx.system, user=user, model_id=doc.model_id)
+        try:
+            response = await _call(complete, system=ctx.system, user=user, model_id=doc.model_id)
+        except Exception:
+            if best is None:
+                raise
+            logger.warning(
+                "protocol_part_retry_failed", document_id=doc.id, part=spec.key, exc_info=True
+            )
+            break
         cost += float(response.cost_usd or 0.0)
         text = (response.text or "").strip()
         found = _found_ids(doc.kind, text)
         missed = missing(expected, found)
         cut_off = response.finish_reason == "length"
-        if best is None or len(missed) <= len(best[2]):
+        if best is None or (len(missed), cut_off) < (len(best[2]), best[3]):
             best = (text, found, missed, cut_off)
         if not cut_off and not missed:
             break
@@ -372,8 +402,11 @@ async def _run_pending_parts(
         spec = specs[part["key"]]
         expected = _expected_ids(doc.kind, spec, ctx)
         if correction_text is None:
-            next_added = _next_added_index(parts[:index])
+            # The part is written afresh; a retry may regenerate one that sits before parts
+            # that already added items, so count every other part's added items.
+            next_added = _next_added_index(parts[:index] + parts[index + 1 :])
         else:
+            # A revision keeps the part's own added items, so new ones come after them too.
             next_added = _next_added_index(parts)
         instruction = part_instruction(
             doc.kind,
@@ -423,6 +456,7 @@ async def run_document_generation(
     db: AsyncSession, document_id: str, *, complete: CompleteFn | None = None
 ) -> ProtocolDocument:
     """Generate (or resume) every part of a ``queued`` document that is not yet ``done``."""
+    started = time.monotonic()
     complete = complete or _default_complete()
     doc = await db.get(ProtocolDocument, document_id)
     if doc is None:
@@ -445,15 +479,35 @@ async def run_document_generation(
         await _run_pending_parts(db, doc, parts, ctx, complete)
         _finish(doc, parts)
         await db.commit()
+    except asyncio.CancelledError:
+        if _reached_job_timeout(started):
+            logger.warning("protocol_generation_timed_out", document_id=document_id)
+            await _record_cancel(_fail_document(db, document_id, JOB_TIMEOUT_ERROR))
+        raise
     except Exception as exc:  # noqa: BLE001 — any failure ends as a visible "failed" document
         logger.warning("protocol_generation_failed", document_id=document_id, exc_info=True)
-        await db.rollback()
-        doc = await db.get(ProtocolDocument, document_id, populate_existing=True)
-        assert doc is not None
-        doc.status = DOC_FAILED
-        doc.error = _error_text(exc)
-        await db.commit()
+        doc = await _fail_document(db, document_id, _error_text(exc))
     return doc
+
+
+async def _fail_document(db: AsyncSession, document_id: str, error: str) -> ProtocolDocument:
+    """Discard the unfinished part and mark the document failed; done parts stay for a retry."""
+    await db.rollback()
+    doc = await db.get(ProtocolDocument, document_id, populate_existing=True)
+    assert doc is not None
+    doc.status = DOC_FAILED
+    doc.error = error
+    await db.commit()
+    return doc
+
+
+async def _record_cancel(write: Awaitable[Any]) -> None:
+    """Run ``write`` while a cancel is in flight; if the session can't do it, the row stays
+    running and the next worker's startup re-queue picks it up instead."""
+    try:
+        await write
+    except Exception:  # noqa: BLE001 — the CancelledError being handled must still propagate
+        logger.warning("protocol_cancel_not_recorded", exc_info=True)
 
 
 def _error_text(exc: BaseException) -> str:
@@ -528,7 +582,12 @@ async def _next_version(db: AsyncSession, addiction_id: str, kind: str) -> int:
 async def apply_correction(
     db: AsyncSession, correction_id: str, *, complete: CompleteFn | None = None
 ) -> ProtocolCorrection:
-    """Apply one correction: revise the located parts into a new document version."""
+    """Apply one correction: revise the located parts into a new document version.
+
+    The source is superseded by the new draft, except an approved source: it stays
+    approved (a resource plan may be built on it) until a newer version is approved.
+    """
+    started = time.monotonic()
     complete = complete or _default_complete()
     correction = await db.get(ProtocolCorrection, correction_id)
     if correction is None:
@@ -590,23 +649,37 @@ async def apply_correction(
         parts = _initial_parts(new_doc)
         await _run_pending_parts(db, new_doc, parts, ctx, complete, correction_text=correction.text)
         _finish(new_doc, parts)
-        source.status = DOC_SUPERSEDED
+        if source.status != DOC_APPROVED:
+            source.status = DOC_SUPERSEDED
         correction.status = CORRECTION_APPLIED
         correction.rule_decision = RULE_DECISION_PENDING
         correction.error = None
         await db.commit()
+    except asyncio.CancelledError:
+        if _reached_job_timeout(started):
+            logger.warning("protocol_correction_timed_out", correction_id=correction_id)
+            await _record_cancel(_fail_correction(db, correction_id, new_doc_id, JOB_TIMEOUT_ERROR))
+        raise
     except Exception as exc:  # noqa: BLE001 — the previous document stays as it was
         logger.warning("protocol_correction_failed", correction_id=correction_id, exc_info=True)
-        await db.rollback()
-        correction = await db.get(ProtocolCorrection, correction_id, populate_existing=True)
-        assert correction is not None
-        correction.status = CORRECTION_FAILED
-        correction.error = _error_text(exc)
-        failed_id = new_doc_id or correction.result_document_id
-        if failed_id:
-            failed_doc = await db.get(ProtocolDocument, failed_id, populate_existing=True)
-            if failed_doc is not None and failed_doc.status == DOC_REVISING:
-                failed_doc.status = DOC_FAILED
-                failed_doc.error = _error_text(exc)
-        await db.commit()
+        correction = await _fail_correction(db, correction_id, new_doc_id, _error_text(exc))
+    return correction
+
+
+async def _fail_correction(
+    db: AsyncSession, correction_id: str, new_doc_id: str | None, error: str
+) -> ProtocolCorrection:
+    """Mark the correction and its unfinished draft failed; the source document is untouched."""
+    await db.rollback()
+    correction = await db.get(ProtocolCorrection, correction_id, populate_existing=True)
+    assert correction is not None
+    correction.status = CORRECTION_FAILED
+    correction.error = error
+    failed_id = new_doc_id or correction.result_document_id
+    if failed_id:
+        failed_doc = await db.get(ProtocolDocument, failed_id, populate_existing=True)
+        if failed_doc is not None and failed_doc.status == DOC_REVISING:
+            failed_doc.status = DOC_FAILED
+            failed_doc.error = error
+    await db.commit()
     return correction

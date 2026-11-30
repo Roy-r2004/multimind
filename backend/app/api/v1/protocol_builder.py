@@ -152,10 +152,7 @@ async def upload_addiction_file(
     auth: AuthContext = Depends(require_protocol_builder_access),
     db: AsyncSession = Depends(get_db),
 ):
-    content = await file.read()
-    return await service.upload_extra_file(
-        db, auth, addiction_id, filename=file.filename or "", content=content
-    )
+    return await service.upload_extra_file(db, auth, addiction_id, upload=file)
 
 
 @router.get("/files", response_model=list[FileMeta])

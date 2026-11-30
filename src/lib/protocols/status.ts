@@ -216,9 +216,10 @@ export function addictionOverall(summary: ProtocolAddictionSummary): AddictionOv
   return { tone: "idle", label: "Not started" };
 }
 
-/** True when the resource plan cannot be started yet. */
+/** True when the resource plan cannot be started yet. An approved framework unlocks it,
+ *  even while a newer framework draft waits for review. */
 export function planIsLocked(summary: ProtocolAddictionSummary): boolean {
-  return summary.framework?.status !== "approved" && !summary.resource_plan;
+  return summary.approved_framework === null && !summary.resource_plan;
 }
 
 const FRAMEWORK_ROW = /^\|\s*(A?\d{1,3})\s*[—–-]\s*(Unchanged|Modified|Added|Removed)\b/gim;

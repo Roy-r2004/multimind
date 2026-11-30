@@ -3,15 +3,17 @@ prompt-version capture, plan coverage, and corrections."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Coroutine
 from typing import Any
 
 import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import get_settings
 from app.core.dependencies import AuthContext
 from app.db.models import (
     ProtocolAddiction,
@@ -23,7 +25,12 @@ from app.db.models import (
 )
 from app.llm.providers import LLMResponse
 from app.protocols.constants import category_base_ids, framework_parts, resource_plan_parts
-from app.protocols.generation import apply_correction, run_document_generation
+from app.protocols.generation import (
+    JOB_TIMEOUT_ERROR,
+    apply_correction,
+    approved_framework_for,
+    run_document_generation,
+)
 
 DEFAULT_MODEL_ID = "or:openai--gpt-6-astra-pro"
 
@@ -82,6 +89,31 @@ class FakeModel:
     @property
     def part_calls(self) -> list[dict[str, Any]]:
         return [call for call in self.calls if call.get("response_format") is None]
+
+
+class HangingModel(FakeModel):
+    """A FakeModel whose call hangs (until cancelled) when ``hang_on`` matches it."""
+
+    def __init__(self, hang_on: Callable[[dict[str, Any]], bool], **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self.hang_on = hang_on
+        self.hanging = asyncio.Event()
+
+    async def __call__(self, **kwargs: Any) -> LLMResponse:
+        if self.hang_on(kwargs):
+            self.calls.append(kwargs)
+            self.hanging.set()
+            await asyncio.Event().wait()
+        return await super().__call__(**kwargs)
+
+
+async def cancel_when_hanging(job: Coroutine[Any, Any, Any], model: HangingModel) -> None:
+    """Run ``job`` until ``model`` hangs, then cancel it as ARQ does (timeout or shutdown)."""
+    task = asyncio.create_task(job)
+    await model.hanging.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
 
 
 async def seed_protocol_basics(
@@ -436,17 +468,135 @@ async def test_duplicate_job_for_running_document_does_nothing(db: AsyncSession,
     assert result.status == "generating"
 
 
+async def test_retry_numbers_added_items_after_every_other_part(db: AsyncSession, auth: AuthContext):
+    await seed_protocol_basics(db, auth)
+    addiction = await make_addiction(db, auth)
+    parts = done_parts("framework")
+    parts[1]["markdown"] += "\n| A1 — Added for Opioids | New 1 |"
+    parts[1]["ids_found"] = [*parts[1]["ids_found"], "A1"]
+    parts[4]["markdown"] += "\n| A2 — Added for Opioids | New 2 |\n| A3 — Added for Opioids | New 3 |"
+    parts[4]["ids_found"] = [*parts[4]["ids_found"], "A2", "A3"]
+    parts[3].update(
+        status="incomplete",
+        missing_ids=["20"],
+        ids_found=[i for i in category_base_ids(3) if i != "20"],
+    )
+    # Re-queued by "Retry missing parts": category 3 sits between parts that added items.
+    doc = await make_document(db, auth, addiction, status="queued", parts=parts)
+
+    fake = FakeModel()
+    result = await run_document_generation(db, doc.id, complete=fake)
+
+    assert len(fake.part_calls) == 1
+    assert "Category 3:" in fake.part_calls[0]["user"]
+    assert "numbered from A4 upward" in fake.part_calls[0]["user"]
+    assert result.status == "ready"
+
+
+_CATEGORY_5_WITHOUT_50 = rows_for([i for i in category_base_ids(5) if i != "50"], framework=True)
+
+
+async def test_retry_tie_keeps_the_answer_that_was_not_cut_off(db: AsyncSession, auth: AuthContext):
+    await seed_protocol_basics(db, auth)
+    addiction = await make_addiction(db, auth)
+    doc = await make_document(db, auth, addiction)
+
+    def category_5_never_complete(call: dict[str, Any]) -> LLMResponse | None:
+        if "Category 5:" not in call["user"]:
+            return None
+        if "previous answer" not in call["user"]:
+            return response(f"FIRST ANSWER\n{_CATEGORY_5_WITHOUT_50}")
+        return response(f"SECOND ANSWER\n{_CATEGORY_5_WITHOUT_50}", finish_reason="length")
+
+    result = await run_document_generation(db, doc.id, complete=FakeModel(category_5_never_complete))
+
+    cat05 = next(p for p in result.parts_json if p["key"] == "cat05")
+    assert cat05["markdown"].startswith("FIRST ANSWER")
+    assert cat05["status"] == "incomplete" and cat05["missing_ids"] == ["50"]
+    assert result.status == "incomplete"
+
+
+async def test_retry_call_failure_keeps_first_answer_and_its_cost(db: AsyncSession, auth: AuthContext):
+    await seed_protocol_basics(db, auth)
+    addiction = await make_addiction(db, auth)
+    doc = await make_document(db, auth, addiction)
+
+    def category_5_retry_fails(call: dict[str, Any]) -> LLMResponse | None:
+        if "Category 5:" not in call["user"]:
+            return None
+        if "previous answer" not in call["user"]:
+            return response(f"FIRST ANSWER\n{_CATEGORY_5_WITHOUT_50}")
+        raise RuntimeError("provider unavailable")
+
+    result = await run_document_generation(db, doc.id, complete=FakeModel(category_5_retry_fails))
+
+    assert result.status == "incomplete" and result.error is None
+    cat05 = next(p for p in result.parts_json if p["key"] == "cat05")
+    assert cat05["markdown"].startswith("FIRST ANSWER")
+    assert cat05["status"] == "incomplete" and cat05["missing_ids"] == ["50"]
+    assert all(p["status"] == "done" for p in result.parts_json if p["key"] != "cat05")
+    assert result.cost_usd == pytest.approx(0.15)  # 15 answered calls, the failed retry is free
+
+
+async def test_job_timeout_marks_document_failed_and_retry_resumes(
+    db: AsyncSession, auth: AuthContext, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr(get_settings(), "protocol_worker_job_timeout_seconds", 0)
+    await seed_protocol_basics(db, auth)
+    addiction = await make_addiction(db, auth)
+    doc = await make_document(db, auth, addiction)
+    hanging = HangingModel(lambda call: "Category 5:" in call["user"])
+
+    await cancel_when_hanging(run_document_generation(db, doc.id, complete=hanging), hanging)
+
+    await db.refresh(doc)
+    assert doc.status == "failed"
+    assert doc.error == JOB_TIMEOUT_ERROR
+    assert JOB_TIMEOUT_ERROR == "The run was stopped because it took too long. Retry to continue."
+    assert [p["status"] for p in doc.parts_json[:5]] == ["done"] * 5
+    assert all(p["status"] == "pending" for p in doc.parts_json[5:])
+
+    doc.status = "queued"  # what "Retry" does
+    await db.commit()
+    fake = FakeModel()
+    result = await run_document_generation(db, doc.id, complete=fake)
+
+    assert len(fake.calls) == 10
+    assert result.status == "ready"
+
+
+async def test_worker_shutdown_leaves_document_running_for_startup_requeue(
+    db: AsyncSession, auth: AuthContext
+):
+    # A cancel long before the job timeout is a shutdown (e.g. a redeploy), not a timeout:
+    # the document keeps its running status so the next worker's startup resumes it.
+    await seed_protocol_basics(db, auth)
+    addiction = await make_addiction(db, auth)
+    doc = await make_document(db, auth, addiction)
+    hanging = HangingModel(lambda call: "Category 5:" in call["user"])
+
+    await cancel_when_hanging(run_document_generation(db, doc.id, complete=hanging), hanging)
+
+    await db.refresh(doc)
+    assert doc.status == "generating" and doc.error is None
+    assert [p["status"] for p in doc.parts_json[:5]] == ["done"] * 5
+
+
 # --------------------------------------------------------------------------- corrections
 
 
 async def _ready_framework_with_correction(
-    db: AsyncSession, auth: AuthContext, text: str = "Item 23 must mention liver tests."
+    db: AsyncSession,
+    auth: AuthContext,
+    text: str = "Item 23 must mention liver tests.",
+    *,
+    status: str = "ready",
 ) -> tuple[ProtocolDocument, ProtocolCorrection]:
     await seed_protocol_basics(db, auth)
     addiction = await make_addiction(db, auth)
     parts = done_parts("framework")
     doc = await make_document(
-        db, auth, addiction, status="ready", parts=parts, content="\n\n".join(p["markdown"] for p in parts)
+        db, auth, addiction, status=status, parts=parts, content="\n\n".join(p["markdown"] for p in parts)
     )
     correction = ProtocolCorrection(
         org_id=auth.org_id, document_id=doc.id, text=text, source="voice", created_by=auth.user.id
@@ -538,3 +688,39 @@ async def test_correction_failure_leaves_previous_document_untouched(db: AsyncSe
         await db.scalars(select(ProtocolDocument).where(ProtocolDocument.parent_document_id == doc.id))
     ).all()
     assert [d.status for d in drafts] == ["failed"]
+
+
+async def test_correcting_approved_framework_keeps_it_approved(db: AsyncSession, auth: AuthContext):
+    doc, correction = await _ready_framework_with_correction(db, auth, status="approved")
+
+    result = await apply_correction(
+        db, correction.id, complete=FakeModel(locate={"part_keys": ["cat03"], "rule": ""})
+    )
+
+    assert result.status == "applied"
+    await db.refresh(doc)
+    assert doc.status == "approved"  # the resource plan keeps using it until a newer one is approved
+    new_doc = await db.get(ProtocolDocument, result.result_document_id)
+    assert new_doc.status == "ready" and new_doc.version == 2
+    approved = await approved_framework_for(db, doc.addiction_id)
+    assert approved is not None and approved.id == doc.id
+
+
+async def test_correction_job_timeout_marks_correction_and_draft_failed(
+    db: AsyncSession, auth: AuthContext, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr(get_settings(), "protocol_worker_job_timeout_seconds", 0)
+    doc, correction = await _ready_framework_with_correction(db, auth)
+    hanging = HangingModel(
+        lambda call: call["user"].startswith("Revise this section"),
+        locate={"part_keys": ["cat03"], "rule": ""},
+    )
+
+    await cancel_when_hanging(apply_correction(db, correction.id, complete=hanging), hanging)
+
+    await db.refresh(correction)
+    await db.refresh(doc)
+    assert correction.status == "failed" and correction.error == JOB_TIMEOUT_ERROR
+    draft = await db.get(ProtocolDocument, correction.result_document_id)
+    assert draft is not None and draft.status == "failed"
+    assert doc.status == "ready"

@@ -8,24 +8,31 @@ Rules enforced here (the router only maps HTTP to these calls):
   double click cannot start two jobs.
 - The "current" document of a kind is its newest version that is neither superseded
   nor a failed correction draft (a failed draft is discarded; its parent stays current).
+  An approved version stays approved while a newer draft of it is reviewed, until a
+  newer version is approved.
+- Nothing runs for a resource plan without an approved framework.
 - The example addiction (Alcohol) is never generated, corrected, approved or deleted.
+
+Lists and summaries (polled while a run is going) read every version's light columns
+only; full text is loaded for the current documents the workspace shows.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import delete, func, or_, select
+from fastapi import UploadFile
+from sqlalchemy import delete, func, inspect, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import defer
 
 from app.core.config import get_settings
 from app.core.dependencies import AuthContext
 from app.core.exceptions import (
-    AttachmentTooLargeError,
     ConflictError,
     InvalidAttachmentError,
     NotFoundError,
@@ -81,13 +88,15 @@ from app.schemas.protocol_builder import (
     PromptsOut,
     RuleOut,
 )
-from app.services.chat_attachment_text import extract_attachment_text
+from app.services.chat_attachment_storage import cleanup_path, stream_upload_to_temp_file
+from app.services.chat_attachment_text import extract_attachment_text_from_path
 from app.services.library_service import library_service
 
 logger = get_logger(__name__)
 
 ALLOWED_UPLOAD_EXTENSIONS = (".txt", ".md", ".docx")
 CORRECTABLE_STATUSES = (DOC_READY, DOC_INCOMPLETE, DOC_APPROVED)
+RULE_ALREADY_DECIDED = "This correction's rule was already decided."
 
 
 # --------------------------------------------------------------------------- lookups
@@ -127,6 +136,11 @@ async def _get_document(db: AsyncSession, auth: AuthContext, document_id: str) -
 
 
 async def _documents_of(db: AsyncSession, addiction_ids: Iterable[str]) -> list[ProtocolDocument]:
+    """Every version of these addictions' documents, newest first, without their text.
+
+    ``content_markdown`` and ``parts_json`` are deferred: read them only on documents
+    passed through ``_with_text`` (or loaded with ``_get_document``).
+    """
     ids = list(addiction_ids)
     if not ids:
         return []
@@ -135,10 +149,40 @@ async def _documents_of(db: AsyncSession, addiction_ids: Iterable[str]) -> list[
             await db.scalars(
                 select(ProtocolDocument)
                 .where(ProtocolDocument.addiction_id.in_(ids))
+                .options(defer(ProtocolDocument.content_markdown), defer(ProtocolDocument.parts_json))
                 .order_by(ProtocolDocument.version.desc())
             )
         ).all()
     )
+
+
+async def _with_text(db: AsyncSession, document_ids: list[str]) -> dict[str, ProtocolDocument]:
+    """Load the full rows (text and parts) of these documents, by id."""
+    if not document_ids:
+        return {}
+    docs = await db.scalars(select(ProtocolDocument).where(ProtocolDocument.id.in_(document_ids)))
+    return {doc.id: doc for doc in docs.all()}
+
+
+def _parts_missing_count(parts_json: Any) -> int:
+    return sum(len(part.get("missing_ids") or []) for part in (parts_json or []) if isinstance(part, dict))
+
+
+async def _missing_counts(db: AsyncSession, docs: Iterable[ProtocolDocument]) -> dict[str, int]:
+    """Missing item count per document, reading ``parts_json`` only where it isn't loaded."""
+    counts: dict[str, int] = {}
+    unloaded: list[str] = []
+    for doc in docs:
+        if "parts_json" in inspect(doc).unloaded:
+            unloaded.append(doc.id)
+        else:
+            counts[doc.id] = _parts_missing_count(doc.parts_json)
+    if unloaded:
+        rows = await db.execute(
+            select(ProtocolDocument.id, ProtocolDocument.parts_json).where(ProtocolDocument.id.in_(unloaded))
+        )
+        counts.update({doc_id: _parts_missing_count(parts) for doc_id, parts in rows.all()})
+    return counts
 
 
 def _is_discarded_draft(doc: ProtocolDocument) -> bool:
@@ -154,6 +198,15 @@ def _current_by_kind(docs: Iterable[ProtocolDocument]) -> dict[tuple[str, str], 
             continue
         current[key] = doc
     return current
+
+
+def _approved_frameworks(docs: Iterable[ProtocolDocument]) -> dict[str, ProtocolDocument]:
+    """addiction_id → its newest approved framework (what ``approved_framework_for`` returns)."""
+    approved: dict[str, ProtocolDocument] = {}
+    for doc in sorted(docs, key=lambda d: d.version, reverse=True):
+        if doc.kind == KIND_FRAMEWORK and doc.status == DOC_APPROVED:
+            approved.setdefault(doc.addiction_id, doc)
+    return approved
 
 
 async def _current_document(
@@ -192,14 +245,16 @@ def _ensure_not_example(addiction: ProtocolAddiction, action: str) -> None:
         raise ConflictError(f"{addiction.name} is the fixed example and cannot be {action}.")
 
 
+async def _ensure_framework_approved(db: AsyncSession, addiction: ProtocolAddiction, kind: str) -> None:
+    """A resource-plan run is built on the approved framework, so it needs one."""
+    if kind == KIND_RESOURCE_PLAN and await approved_framework_for(db, addiction.id) is None:
+        raise ConflictError("Approve the framework before generating the resource plan.")
+
+
 # --------------------------------------------------------------------------- serializers
 
 
-def _missing_count(doc: ProtocolDocument) -> int:
-    return sum(len(part.get("missing_ids") or []) for part in (doc.parts_json or []) if isinstance(part, dict))
-
-
-def doc_state(doc: ProtocolDocument | None) -> DocState | None:
+def doc_state(doc: ProtocolDocument | None, missing_counts: Mapping[str, int]) -> DocState | None:
     if doc is None:
         return None
     return DocState(
@@ -209,7 +264,7 @@ def doc_state(doc: ProtocolDocument | None) -> DocState | None:
         status=doc.status,
         progress_done=doc.progress_done or 0,
         progress_total=doc.progress_total or 0,
-        missing_count=_missing_count(doc),
+        missing_count=missing_counts.get(doc.id, 0),
         cost_usd=float(doc.cost_usd or 0.0),
         updated_at=doc.updated_at,
         approved_at=doc.approved_at,
@@ -265,19 +320,27 @@ def correction_out(correction: ProtocolCorrection, names: dict[str, str]) -> Cor
     )
 
 
-def _summary_fields(
-    addiction: ProtocolAddiction, current: dict[tuple[str, str], ProtocolDocument]
-) -> dict[str, Any]:
-    return {
-        "id": addiction.id,
-        "name": addiction.name,
-        "notes": addiction.notes,
-        "is_example": addiction.is_example,
-        "position": addiction.position,
-        "created_at": addiction.created_at,
-        "framework": doc_state(current.get((addiction.id, KIND_FRAMEWORK))),
-        "resource_plan": doc_state(current.get((addiction.id, KIND_RESOURCE_PLAN))),
-    }
+async def _summaries(
+    db: AsyncSession, addictions: list[ProtocolAddiction], docs: list[ProtocolDocument]
+) -> list[dict[str, Any]]:
+    """Summary fields of each addiction from ``docs`` (light, as ``_documents_of`` loads them)."""
+    current = _current_by_kind(docs)
+    approved = _approved_frameworks(docs)
+    missing = await _missing_counts(db, [*current.values(), *approved.values()])
+    return [
+        {
+            "id": addiction.id,
+            "name": addiction.name,
+            "notes": addiction.notes,
+            "is_example": addiction.is_example,
+            "position": addiction.position,
+            "created_at": addiction.created_at,
+            "framework": doc_state(current.get((addiction.id, KIND_FRAMEWORK)), missing),
+            "resource_plan": doc_state(current.get((addiction.id, KIND_RESOURCE_PLAN)), missing),
+            "approved_framework": doc_state(approved.get(addiction.id), missing),
+        }
+        for addiction in addictions
+    ]
 
 
 def _file_meta_query():
@@ -331,8 +394,8 @@ async def list_addictions(db: AsyncSession, auth: AuthContext) -> list[Addiction
             )
         )
     ).all()
-    current = _current_by_kind(await _documents_of(db, [a.id for a in addictions]))
-    return [AddictionSummary(**_summary_fields(a, current)) for a in addictions]
+    docs = await _documents_of(db, [a.id for a in addictions])
+    return [AddictionSummary(**fields) for fields in await _summaries(db, list(addictions), docs)]
 
 
 async def create_addiction(
@@ -363,7 +426,7 @@ async def create_addiction(
     db.add(addiction)
     await db.flush()
     await db.refresh(addiction)
-    return AddictionSummary(**_summary_fields(addiction, {}))
+    return AddictionSummary(**(await _summaries(db, [addiction], []))[0])
 
 
 async def get_addiction_detail(
@@ -372,7 +435,9 @@ async def get_addiction_detail(
     addiction = await _get_addiction(db, auth, addiction_id)
     docs = await _documents_of(db, [addiction.id])
     current = _current_by_kind(docs)
-    current_docs = [current[(addiction.id, kind)] for kind in KINDS if (addiction.id, kind) in current]
+    current_ids = [current[(addiction.id, kind)].id for kind in KINDS if (addiction.id, kind) in current]
+    full = await _with_text(db, current_ids)
+    current_docs = [full[doc_id] for doc_id in current_ids]
 
     # Every correction on any version: an applied correction belongs to the superseded
     # draft while its result is the latest one, and the UI still needs it (rule card).
@@ -409,7 +474,7 @@ async def get_addiction_detail(
         [d.approved_by for d in current_docs] + [c.created_by for c in corrections],
     )
     return AddictionDetail(
-        **_summary_fields(addiction, current),
+        **(await _summaries(db, [addiction], docs))[0],
         documents=[document_out(doc, names) for doc in current_docs],
         corrections=[correction_out(c, names) for c in corrections],
         extra_files=[_file_meta(row) for row in extra_rows],
@@ -423,8 +488,8 @@ async def update_addiction(
     addiction.notes = (notes or "").strip() or None
     await db.flush()
     await db.refresh(addiction)
-    current = _current_by_kind(await _documents_of(db, [addiction.id]))
-    return AddictionSummary(**_summary_fields(addiction, current))
+    docs = await _documents_of(db, [addiction.id])
+    return AddictionSummary(**(await _summaries(db, [addiction], docs))[0])
 
 
 async def delete_addiction(db: AsyncSession, auth: AuthContext, addiction_id: str) -> None:
@@ -451,15 +516,21 @@ async def delete_addiction(db: AsyncSession, auth: AuthContext, addiction_id: st
 
 
 async def upload_extra_file(
-    db: AsyncSession, auth: AuthContext, addiction_id: str, *, filename: str, content: bytes
+    db: AsyncSession, auth: AuthContext, addiction_id: str, *, upload: UploadFile
 ) -> FileMeta:
     addiction = await _get_addiction(db, auth, addiction_id)
-    extension = Path(filename or "").suffix.lower()
+    filename = upload.filename or ""
+    extension = Path(filename).suffix.lower()
     if extension not in ALLOWED_UPLOAD_EXTENSIONS:
         raise UnsupportedAttachmentTypeError("Upload a .txt, .md or .docx file.")
-    if len(content) > get_settings().library_file_max_bytes:
-        raise AttachmentTooLargeError()
-    text, _status = extract_attachment_text(content, extension)
+    # Read in chunks to a temp file; stops (413) as soon as the size limit is passed.
+    tmp_path, _size = await stream_upload_to_temp_file(
+        upload, max_bytes=get_settings().library_file_max_bytes, extension=extension
+    )
+    try:
+        text, _status = extract_attachment_text_from_path(tmp_path, extension)
+    finally:
+        cleanup_path(tmp_path)
     if not text or not text.strip():
         raise InvalidAttachmentError("The file contains no readable text.")
     file = ProtocolFile(
@@ -598,8 +669,7 @@ async def start_generation(
     addiction = await _get_addiction(db, auth, addiction_id, lock=True)
     _ensure_not_example(addiction, "regenerated")
     await _ensure_idle(db, addiction)
-    if kind == KIND_RESOURCE_PLAN and await approved_framework_for(db, addiction.id) is None:
-        raise ConflictError("Approve the framework before generating the resource plan.")
+    await _ensure_framework_approved(db, addiction, kind)
     prompt = await _latest_prompt(db, auth.org_id, kind)
     if prompt is None:
         raise ConflictError("The prompt for this document has not been set up yet.")
@@ -642,9 +712,13 @@ async def retry_document(db: AsyncSession, auth: AuthContext, document_id: str) 
     current = await _current_document(db, addiction.id, doc.kind)
     if current is None or current.id != doc.id:
         raise ConflictError("Only the latest version can be retried.")
+    if doc.parent_document_id is not None:
+        # A retry regenerates parts from the prompt alone, which would drop the correction.
+        raise ConflictError("This draft came from a correction. Send the correction again to retry it.")
     if doc.status not in (DOC_INCOMPLETE, DOC_FAILED):
         raise ConflictError("Only an incomplete or failed document can be retried.")
     await _ensure_idle(db, addiction)
+    await _ensure_framework_approved(db, addiction, doc.kind)
     doc.status = DOC_QUEUED
     doc.error = None
     await db.commit()
@@ -731,6 +805,7 @@ async def create_correction(
     await _ensure_idle(db, addiction)
     if doc.status not in CORRECTABLE_STATUSES:
         raise ConflictError("This document has no draft to correct yet; retry it first.")
+    await _ensure_framework_approved(db, addiction, doc.kind)
     correction = ProtocolCorrection(
         org_id=auth.org_id,
         document_id=doc.id,
@@ -767,11 +842,25 @@ async def decide_rule(
     if correction.status != CORRECTION_APPLIED:
         raise ConflictError("A rule can be saved once the correction has been applied.")
     if correction.rule_decision != RULE_DECISION_PENDING:
-        raise ConflictError("A decision was already made for this correction.")
+        raise ConflictError(RULE_ALREADY_DECIDED)
+    rule_text = None
     if decision != "dismissed":
         rule_text = (text or "").strip() or (correction.rule_suggestion or "").strip()
         if not rule_text:
             raise UnprocessableError("Write the rule to save.")
+    # Claim the decision: of two concurrent requests, only one moves it off "pending".
+    claimed = await db.execute(
+        update(ProtocolCorrection)
+        .where(
+            ProtocolCorrection.id == correction.id,
+            ProtocolCorrection.rule_decision == RULE_DECISION_PENDING,
+        )
+        .values(rule_decision=decision)
+        .execution_options(synchronize_session=False)
+    )
+    if (claimed.rowcount or 0) != 1:
+        raise ConflictError(RULE_ALREADY_DECIDED)
+    if rule_text is not None:
         doc = await db.get(ProtocolDocument, correction.document_id)
         db.add(
             ProtocolRule(
@@ -784,7 +873,6 @@ async def decide_rule(
                 created_by=auth.user.id,
             )
         )
-    correction.rule_decision = decision
     await db.flush()
     await db.refresh(correction)
     return correction_out(correction, await _user_names(db, [correction.created_by]))

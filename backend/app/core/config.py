@@ -124,7 +124,7 @@ class Settings(BaseSettings):
     # calls (up to 900s each), so the job timeout is hours, not minutes.
     protocol_worker_queue_name: str = "protocols"
     protocol_worker_concurrency: int = 2
-    protocol_worker_job_timeout_seconds: int = 14400
+    protocol_worker_job_timeout_seconds: int = 28800
     protocol_worker_keep_result_seconds: int = 3600
 
     # LLM — OpenRouter (single key for all models)

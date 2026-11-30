@@ -39,6 +39,9 @@ class AddictionSummary(BaseModel):
     created_at: datetime
     framework: DocState | None = None
     resource_plan: DocState | None = None
+    # The newest approved framework, which the resource plan is built on. It can be older
+    # than ``framework`` while a newer draft (e.g. a correction of it) waits for review.
+    approved_framework: DocState | None = None
 
 
 class PartOut(BaseModel):

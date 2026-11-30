@@ -86,7 +86,7 @@ export function AddictionCard({ addiction }: { addiction: ProtocolAddictionSumma
   const overall = addictionOverall(addiction);
   const framework = stageView(addiction.framework, false);
   const plan = stageView(addiction.resource_plan, planIsLocked(addiction));
-  const frameworkApproved = addiction.framework?.status === "approved";
+  const frameworkApproved = addiction.approved_framework !== null;
 
   return (
     <Link

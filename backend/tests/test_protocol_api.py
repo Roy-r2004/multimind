@@ -8,11 +8,14 @@ from io import BytesIO
 
 import pytest
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import func, select
+from sqlalchemy import event, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.datastructures import UploadFile
 
+from app.api.v1 import protocol_builder as protocol_api
 from app.core.config import get_settings
 from app.core.dependencies import AuthContext, get_auth_context
+from app.core.exceptions import AttachmentTooLargeError
 from app.db.models import (
     LibraryItem,
     LibraryItemLabel,
@@ -21,13 +24,14 @@ from app.db.models import (
     OrgRole,
     ProtocolCorrection,
     ProtocolDocument,
+    ProtocolFile,
     ProtocolPrompt,
     ProtocolRule,
     User,
 )
 from app.db.session import get_db
 from app.main import create_app
-from app.protocols import worker
+from app.protocols import service, worker
 from tests.test_protocol_generation import done_parts, make_addiction, make_document, seed_protocol_basics
 
 BASE = "/api/v1/protocol-builder"
@@ -325,6 +329,95 @@ async def test_enqueue_failure_leaves_a_retryable_failed_document(
     assert "could not be queued" in response.json()["error"]
 
 
+async def test_retry_refuses_draft_that_came_from_a_correction(
+    db: AsyncSession, auth: AuthContext, enqueued: list[tuple[str, str]]
+):
+    # Retrying would regenerate the revised part without the correction, silently undoing it.
+    await seed_protocol_basics(db, auth)
+    opioids = await make_addiction(db, auth)
+    source = await make_document(db, auth, opioids, status="superseded", parts=done_parts("framework"))
+    parts = done_parts("framework")
+    parts[3].update(status="incomplete", missing_ids=["20"])
+    draft = await make_document(db, auth, opioids, status="incomplete", version=2, parts=parts)
+    draft.parent_document_id = source.id
+    await db.commit()
+
+    async with await _client_for(db, auth) as client:
+        retried = await client.post(f"{BASE}/documents/{draft.id}/retry")
+
+    assert retried.status_code == 409
+    assert retried.json()["message"] == (
+        "This draft came from a correction. Send the correction again to retry it."
+    )
+    assert enqueued == []
+    await db.refresh(draft)
+    assert draft.status == "incomplete"
+
+
+async def test_resource_plan_correction_and_retry_require_approved_framework(
+    db: AsyncSession, auth: AuthContext, enqueued: list[tuple[str, str]]
+):
+    await seed_protocol_basics(db, auth)
+    opioids = await make_addiction(db, auth)
+    await make_document(db, auth, opioids, status="ready", parts=done_parts("framework"))
+    parts = done_parts("resource_plan")
+    parts[2].update(status="incomplete", missing_ids=["13"])
+    plan = await make_document(db, auth, opioids, kind="resource_plan", status="incomplete", parts=parts)
+
+    async with await _client_for(db, auth) as client:
+        correction = await client.post(
+            f"{BASE}/documents/{plan.id}/corrections", json={"text": "Add a pharmacist", "source": "text"}
+        )
+        retried = await client.post(f"{BASE}/documents/{plan.id}/retry")
+
+    for response in (correction, retried):
+        assert response.status_code == 409
+        assert response.json()["message"] == "Approve the framework before generating the resource plan."
+    assert enqueued == []
+    assert await db.scalar(select(func.count()).select_from(ProtocolCorrection)) == 0
+
+
+async def test_summary_reports_approved_framework_while_a_newer_draft_is_reviewed(
+    db: AsyncSession, auth: AuthContext, enqueued: list[tuple[str, str]]
+):
+    await seed_protocol_basics(db, auth)
+    opioids = await make_addiction(db, auth)
+    await make_addiction(db, auth, "Gambling")
+    approved = await make_document(db, auth, opioids, status="approved", parts=done_parts("framework"))
+    # As left by a correction of the approved framework: it stays approved, the draft is current.
+    draft = await make_document(db, auth, opioids, status="ready", version=2, parts=done_parts("framework"))
+    draft.parent_document_id = approved.id
+    await db.commit()
+
+    async with await _client_for(db, auth) as client:
+        listed = (await client.get(f"{BASE}/addictions")).json()
+        detail = (await client.get(f"{BASE}/addictions/{opioids.id}")).json()
+        plan = await client.post(f"{BASE}/addictions/{opioids.id}/resource-plan/generate", json={})
+        plan_doc = await db.get(ProtocolDocument, plan.json()["id"])
+        plan_doc.status = "ready"  # the plan run finished
+        await db.commit()
+        approve = await client.post(f"{BASE}/documents/{draft.id}/approve")
+        after = (await client.get(f"{BASE}/addictions/{opioids.id}")).json()
+
+    by_name = {a["name"]: a for a in listed}
+    assert by_name["Opioids"]["framework"]["document_id"] == draft.id
+    assert by_name["Opioids"]["framework"]["status"] == "ready"
+    assert by_name["Opioids"]["approved_framework"]["document_id"] == approved.id
+    assert by_name["Opioids"]["approved_framework"]["status"] == "approved"
+    assert by_name["Opioids"]["approved_framework"]["missing_count"] == 0
+    assert by_name["Gambling"]["approved_framework"] is None
+    assert [d["id"] for d in detail["documents"]] == [draft.id]
+    assert detail["approved_framework"]["document_id"] == approved.id
+    assert plan.status_code == 201  # built on the approved Draft 1
+
+    assert approve.status_code == 200
+    await db.refresh(approved)
+    await db.refresh(plan_doc)
+    assert approved.status == "superseded" and plan_doc.status == "superseded"
+    assert after["approved_framework"]["document_id"] == draft.id
+    assert after["resource_plan"] is None
+
+
 # --------------------------------------------------------------------------- approval
 
 
@@ -544,6 +637,81 @@ async def test_rule_decision_creates_global_or_addiction_rule(db: AsyncSession, 
     assert await db.scalar(select(func.count()).select_from(ProtocolRule)) == 1
 
 
+async def test_rule_decision_already_taken_by_a_concurrent_request_is_409(
+    db: AsyncSession, auth: AuthContext
+):
+    await seed_protocol_basics(db, auth)
+    opioids = await make_addiction(db, auth)
+    doc = await make_document(db, auth, opioids, status="ready", parts=done_parts("framework"))
+    correction = await _applied_correction(db, auth, doc, "Always name the lab tests.")
+    # A concurrent request decided it after this session loaded it (still "pending" here).
+    await db.execute(
+        update(ProtocolCorrection)
+        .where(ProtocolCorrection.id == correction.id)
+        .values(rule_decision="dismissed")
+        .execution_options(synchronize_session=False)
+    )
+    await db.commit()
+    assert correction.rule_decision == "pending"
+
+    async with await _client_for(db, auth) as client:
+        response = await client.post(f"{BASE}/corrections/{correction.id}/rule", json={"decision": "global"})
+
+    assert response.status_code == 409
+    assert response.json()["message"] == "This correction's rule was already decided."
+    assert await db.scalar(select(func.count()).select_from(ProtocolRule)) == 0
+
+
+# --------------------------------------------------------------------------- polling
+
+
+async def test_polling_loads_text_only_for_current_documents(db: AsyncSession, auth: AuthContext):
+    await seed_protocol_basics(db, auth)
+    opioids = await make_addiction(db, auth)
+    old = await make_document(
+        db, auth, opioids, status="superseded", parts=done_parts("framework"), content="OLD BODY"
+    )
+    parts = done_parts("framework")
+    parts[3].update(status="incomplete", missing_ids=["20", "21"])
+    current = await make_document(
+        db, auth, opioids, status="incomplete", version=2, parts=parts, content="CURRENT BODY"
+    )
+    old_id, current_id = old.id, current.id
+    db.expunge_all()  # start like a fresh request: nothing loaded yet
+
+    statements: list[tuple[str, str]] = []
+
+    def record(_conn, _cursor, statement, params, _context, _executemany) -> None:
+        statements.append((statement, str(params)))
+
+    def text_reads(captured: list[tuple[str, str]], column: str) -> list[str]:
+        return [params for statement, params in captured if f"protocol_documents.{column}" in statement]
+
+    engine = db.bind.sync_engine
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        listed = await service.list_addictions(db, auth)
+        listed_statements = list(statements)
+        statements.clear()
+        detail = await service.get_addiction_detail(db, auth, opioids.id)
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+
+    # The card list never reads document text; parts are read for the current version only.
+    assert text_reads(listed_statements, "content_markdown") == []
+    assert all(current_id in p and old_id not in p for p in text_reads(listed_statements, "parts_json"))
+    # The workspace reads full text for the current version only.
+    assert text_reads(statements, "content_markdown")
+    assert all(current_id in p and old_id not in p for p in text_reads(statements, "content_markdown"))
+    assert all(current_id in p and old_id not in p for p in text_reads(statements, "parts_json"))
+
+    summary = next(a for a in listed if a.id == opioids.id)
+    assert summary.framework is not None
+    assert summary.framework.document_id == current_id and summary.framework.missing_count == 2
+    assert [d.content_markdown for d in detail.documents] == ["CURRENT BODY"]
+    assert detail.framework is not None and detail.framework.missing_count == 2
+
+
 # --------------------------------------------------------------------------- prompts
 
 
@@ -624,6 +792,31 @@ async def test_extra_file_upload_txt_and_docx(db: AsyncSession, auth: AuthContex
     assert delete_fixed.status_code == 409
     assert delete_extra.status_code == 204
     assert [f["title"] for f in after["extra_files"]] == ["protocol.docx"]
+
+
+async def test_upload_stops_reading_once_over_the_size_limit(
+    db: AsyncSession, auth: AuthContext, monkeypatch: pytest.MonkeyPatch
+):
+    mib = 1024 * 1024
+    monkeypatch.setattr(get_settings(), "library_file_max_bytes", mib + 1)
+    await seed_protocol_basics(db, auth)
+    opioids = await make_addiction(db, auth)
+    body = BytesIO(b"x" * (5 * mib))
+
+    with pytest.raises(AttachmentTooLargeError):
+        await protocol_api.upload_addiction_file(
+            opioids.id, file=UploadFile(file=body, filename="huge.txt"), auth=auth, db=db
+        )
+    assert body.tell() <= 2 * mib  # read in chunks, stopped once past the limit
+
+    async with await _client_for(db, auth) as client:
+        too_big = await client.post(
+            f"{BASE}/addictions/{opioids.id}/files",
+            files={"file": ("big.txt", BytesIO(b"x" * (2 * mib)), "text/plain")},
+        )
+
+    assert too_big.status_code == 413
+    assert await db.scalar(select(func.count()).select_from(ProtocolFile).where(ProtocolFile.role == "extra")) == 0
 
 
 # --------------------------------------------------------------------------- versions

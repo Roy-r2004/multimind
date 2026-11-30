@@ -125,7 +125,7 @@ def test_worker_settings_use_protocol_queue():
     assert all(f.max_tries == 1 for f in WorkerSettings.functions)
     assert WorkerSettings.max_tries == 1
     assert WorkerSettings.max_jobs == 2
-    assert WorkerSettings.job_timeout == 14400
+    assert WorkerSettings.job_timeout == 28800
     assert WorkerSettings.keep_result == 3600
     assert WorkerSettings.on_startup is worker.startup
 

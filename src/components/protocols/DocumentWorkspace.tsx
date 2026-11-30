@@ -67,6 +67,10 @@ import type {
 } from "@/lib/protocols/types";
 import { cn } from "@/lib/utils";
 
+/** A correction draft can't be retried: a retry would rewrite its parts without the correction. */
+const CORRECTION_DRAFT_RETRY =
+  "This draft came from a correction. Send the correction again to retry it.";
+
 /* ------------------------------------------------------------------ */
 /* Step tabs                                                           */
 /* ------------------------------------------------------------------ */
@@ -240,6 +244,10 @@ function DocumentBody({ doc }: { doc: ProtocolDocument }) {
   }
 
   const firstPending = doc.parts.findIndex((part) => part.status === "pending");
+  const nextStep =
+    doc.parent_document_id !== null
+      ? "Send the correction again, or name them in a new correction."
+      : "Retry missing parts, or name them in a correction.";
   return (
     <div className="divide-y divide-border/60">
       {doc.parts.map((part, index) => {
@@ -260,7 +268,7 @@ function DocumentBody({ doc }: { doc: ProtocolDocument }) {
                   {part.missing_ids.length > 0
                     ? `items ${formatMissingIds(part.missing_ids, 12)}`
                     : "items"}
-                  . Retry missing parts, or name them in a correction.
+                  . {nextStep}
                 </span>
               </p>
             )}
@@ -571,6 +579,18 @@ function KindPanel({
   const running = isDocRunning(latest.status);
   const shownDoc = doc ?? latest;
   const missingTotal = latest.parts.reduce((sum, part) => sum + part.missing_ids.length, 0);
+  const retryable = latest.status === "incomplete" || latest.status === "failed";
+  const fromCorrection = latest.parent_document_id !== null;
+  const approvalNote =
+    latest.status === "incomplete" && missingTotal > 0
+      ? "Approval opens once every item is present."
+      : null;
+  const reviewNote = fromCorrection
+    ? retryable
+      ? [approvalNote, CORRECTION_DRAFT_RETRY].filter(Boolean).join(" ")
+      : null
+    : approvalNote &&
+      `${approvalNote} Retry missing parts, or name the missing items in a correction.`;
   const blockedReason = viewingOld
     ? "You're reading an older draft. Corrections go to the latest one."
     : busy
@@ -578,12 +598,11 @@ function KindPanel({
       : latest.status === "failed"
         ? "This draft stopped before it finished. Retry it first."
         : null;
-  const showFrameworkCallout =
-    kind === "framework" &&
-    latest.status === "approved" &&
-    !isExample &&
-    !viewingOld &&
-    detail.resource_plan === null;
+  // The approved framework unlocks the plan, even while a newer draft of it is reviewed.
+  const calloutFramework =
+    kind === "framework" && !isExample && !viewingOld && detail.resource_plan === null
+      ? detail.approved_framework
+      : null;
 
   return (
     <div className="space-y-4">
@@ -647,7 +666,7 @@ function KindPanel({
                     <MessageSquareText />
                     Correct
                   </Button>
-                  {(latest.status === "incomplete" || latest.status === "failed") && (
+                  {retryable && !fromCorrection && (
                     <Button
                       size="sm"
                       variant="outline"
@@ -682,11 +701,8 @@ function KindPanel({
             )}
           </div>
         </div>
-        {!viewingOld && latest.status === "incomplete" && missingTotal > 0 && (
-          <p className="mt-3 text-xs leading-relaxed text-amber-800">
-            Approval opens once every item is present. Retry missing parts, or name the missing
-            items in a correction.
-          </p>
+        {!viewingOld && reviewNote && (
+          <p className="mt-3 text-xs leading-relaxed text-amber-800">{reviewNote}</p>
         )}
       </GlassCard>
 
@@ -729,11 +745,20 @@ function KindPanel({
         </div>
       )}
 
-      {showFrameworkCallout && (
+      {calloutFramework && (
         <div className="flex flex-col gap-3 rounded-2xl border border-emerald-200 bg-emerald-50/80 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between">
           <p className="text-sm text-emerald-900">
-            <span className="font-semibold">Framework approved.</span> The resource plan is
-            unlocked.
+            {calloutFramework.document_id === latest.id ? (
+              <>
+                <span className="font-semibold">Framework approved.</span> The resource plan is
+                unlocked.
+              </>
+            ) : (
+              <>
+                <span className="font-semibold">Draft {calloutFramework.version} is approved,</span>{" "}
+                so the resource plan is unlocked. It stays approved until you approve a newer draft.
+              </>
+            )}
           </p>
           <Button size="sm" onClick={() => onSwitchKind("resource_plan")}>
             Go to the resource plan
@@ -848,7 +873,12 @@ function KindPanel({
 
 function initialKind(detail: ProtocolAddictionDetail): ProtocolDocKind {
   if (detail.is_example) return "framework";
-  return detail.framework?.status === "approved" && detail.resource_plan?.status !== "approved"
+  // The plan is next once the latest framework is the approved one; a newer framework draft
+  // (e.g. a correction of the approved one) is reviewed first.
+  const frameworkSettled =
+    detail.approved_framework !== null &&
+    detail.framework?.document_id === detail.approved_framework.document_id;
+  return frameworkSettled && detail.resource_plan?.status !== "approved"
     ? "resource_plan"
     : "framework";
 }

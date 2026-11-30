@@ -34,6 +34,9 @@ export type ProtocolAddictionSummary = {
   created_at: string;
   framework: ProtocolDocState | null;
   resource_plan: ProtocolDocState | null;
+  /** Newest approved framework (the plan is built on it); older than `framework` while a
+   *  newer draft waits for review. */
+  approved_framework: ProtocolDocState | null;
 };
 
 export type ProtocolPartStatus = "pending" | "done" | "incomplete";
