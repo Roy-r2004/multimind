@@ -4,6 +4,7 @@ import {
   BookOpen,
   Brain,
   ChevronDown,
+  ClipboardList,
   FolderKanban,
   LayoutGrid,
   Library,
@@ -25,7 +26,13 @@ import { ScrapingDreamSky } from "@/components/scraping/ScrapingDreamSky";
 import { ChatSidebarContent } from "@/components/sidebar/ChatSidebarContent";
 import { ScrapingSidebarContent } from "@/components/sidebar/ScrapingSidebarContent";
 import { useAuth } from "@/lib/auth";
-import { groupContainsPath, isSidebarNavGroup, type SidebarNavEntry } from "@/lib/sidebarNav";
+import { useProtocolAccess } from "@/lib/protocols/queries";
+import {
+  groupContainsPath,
+  isSidebarNavGroup,
+  type SidebarNavEntry,
+  type SidebarNavLeaf,
+} from "@/lib/sidebarNav";
 import { cn } from "@/lib/utils";
 
 const NAV: SidebarNavEntry[] = [
@@ -52,6 +59,13 @@ const NAV: SidebarNavEntry[] = [
   { to: "/library", label: "Library", icon: Library },
 ];
 
+// Shown only to people the backend allows (GET /protocol-builder/access).
+const PROTOCOL_BUILDER_NAV: SidebarNavLeaf = {
+  to: "/protocol-builder",
+  label: "Protocol Builder",
+  icon: ClipboardList,
+};
+
 const ALL_WORKSPACES = [
   { to: "/chat", label: "Chat Council", icon: MessageSquare },
   { to: "/maps", label: "Maps Census", icon: MapIcon },
@@ -75,6 +89,21 @@ export function AppShell({ children }: { children: ReactNode }) {
     () => (showMaps ? ALL_WORKSPACES : ALL_WORKSPACES.filter((w) => !w.to.startsWith("/maps"))),
     [showMaps],
   );
+
+  const protocolAccess = useProtocolAccess();
+  const showProtocolBuilder = protocolAccess.data?.allowed === true;
+  const navEntries = useMemo(() => {
+    if (!showProtocolBuilder) return NAV;
+    // Right after Projects: it is a workspace tool, not a saved-items list.
+    const projectsIndex = NAV.findIndex(
+      (entry) => !isSidebarNavGroup(entry) && entry.to === "/projects",
+    );
+    return [
+      ...NAV.slice(0, projectsIndex + 1),
+      PROTOCOL_BUILDER_NAV,
+      ...NAV.slice(projectsIndex + 1),
+    ];
+  }, [showProtocolBuilder]);
 
   const isScraping = path.startsWith("/scraping");
   const isMaps = path.startsWith("/maps");
@@ -186,7 +215,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         </nav>
 
         <nav className="shrink-0 space-y-0.5 px-3 pb-1">
-          {NAV.map((n) => {
+          {navEntries.map((n) => {
             if (isSidebarNavGroup(n)) {
               const expanded = expandedGroups.has(n.label);
               const active = groupContainsPath(n, path);
