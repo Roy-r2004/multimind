@@ -74,12 +74,14 @@ def _read_seed(name: str) -> str:
 
 
 async def _first_owner_id(db: AsyncSession, org_id: str) -> str | None:
-    return await db.scalar(
-        select(OrgMembership.user_id)
-        .where(OrgMembership.org_id == org_id, OrgMembership.role == OrgRole.OWNER)
+    # Filter the role in Python: production stores org_memberships.role as VARCHAR,
+    # and comparing it to the Enum in SQL makes asyncpg cast to a missing "orgrole" type.
+    memberships = await db.scalars(
+        select(OrgMembership)
+        .where(OrgMembership.org_id == org_id)
         .order_by(OrgMembership.created_at, OrgMembership.id)
-        .limit(1)
     )
+    return next((m.user_id for m in memberships if m.role == OrgRole.OWNER), None)
 
 
 async def seed_protocol_builder(db: AsyncSession, org_slug: str) -> bool:
