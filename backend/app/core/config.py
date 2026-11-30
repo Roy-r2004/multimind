@@ -13,6 +13,10 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         case_sensitive=False,
         extra="ignore",
+        # Coolify passes every compose variable to every container, unset ones as "".
+        # Treat "" as unset so a worker without e.g. GOSOM_DEPTH uses the default
+        # instead of failing validation at startup.
+        env_ignore_empty=True,
     )
 
     # Application
