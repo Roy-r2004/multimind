@@ -10,6 +10,7 @@ from fastapi import APIRouter, Body, Depends, File, Query, Response, UploadFile,
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.dependencies import AuthContext, get_auth_context
+from app.core.exceptions import ForbiddenError
 from app.db.session import get_db
 from app.protocols import service
 from app.protocols.access import can_use_protocol_builder, require_protocol_builder_access
@@ -45,6 +46,38 @@ async def get_access(
     db: AsyncSession = Depends(get_db),
 ):
     return AccessOut(allowed=await can_use_protocol_builder(db, auth))
+
+
+@router.post("/setup")
+async def setup_protocol_builder(
+    auth: AuthContext = Depends(require_protocol_builder_access),
+    db: AsyncSession = Depends(get_db),
+):
+    """Owner/admin repair: run the deploy seed for this org now and report why not.
+
+    The deploy bootstrap seeds on startup, but its output is only in container
+    logs; this makes a skipped or failed seed visible and fixable from the API.
+    """
+    from sqlalchemy import func, select
+
+    from app.db.models import Organization, OrgRole, ProtocolPrompt
+    from scripts.seed_protocol_builder import seed_protocol_builder
+
+    if auth.role not in (OrgRole.OWNER, OrgRole.ADMIN):
+        raise ForbiddenError("Only owners and admins can set up the Protocol Builder.")
+    org = await db.get(Organization, auth.org_id)
+    existing = await db.scalar(
+        select(func.count()).select_from(ProtocolPrompt).where(ProtocolPrompt.org_id == auth.org_id)
+    )
+    if existing:
+        return {"seeded": False, "reason": "already set up"}
+    try:
+        seeded = await seed_protocol_builder(db, org.slug)
+        await db.commit()
+    except Exception as exc:  # noqa: BLE001 — report the seed failure to the admin
+        await db.rollback()
+        return {"seeded": False, "reason": f"{type(exc).__name__}: {exc}"}
+    return {"seeded": seeded, "reason": None if seeded else "organization has no owner"}
 
 
 # --------------------------------------------------------------------------- addictions
