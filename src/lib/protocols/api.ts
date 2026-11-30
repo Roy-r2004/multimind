@@ -1,4 +1,9 @@
-import { apiFormRequest, apiRequest } from "@/lib/api/client";
+import {
+  apiFormRequest,
+  apiRequest,
+  getApiBase,
+  resolveFailedResponseMessage,
+} from "@/lib/api/client";
 import type {
   ProtocolAccess,
   ProtocolAddictionDetail,
@@ -137,6 +142,50 @@ export function listDocumentVersions(
 
 export function getProtocolDocument(auth: ProtocolAuth, documentId: string) {
   return get<ProtocolDocument>(auth, `/documents/${documentId}`);
+}
+
+/** The download name from Content-Disposition: RFC 5987 `filename*` first, then `filename`. */
+export function attachmentFilename(disposition: string | null): string | null {
+  const encoded = /filename\*\s*=\s*UTF-8''([^;]+)/i.exec(disposition ?? "")?.[1];
+  if (encoded) {
+    try {
+      return decodeURIComponent(encoded.trim());
+    } catch {
+      // Malformed encoding: fall back to the plain filename.
+    }
+  }
+  return /filename\s*=\s*"([^"]+)"/i.exec(disposition ?? "")?.[1] ?? null;
+}
+
+/** Downloads any version of a document as an A3 Word file, named as the server names it. */
+export async function downloadDocumentWord(
+  auth: ProtocolAuth,
+  documentId: string,
+  fallbackName: string,
+): Promise<void> {
+  const response = await fetch(`${getApiBase()}${BASE}/documents/${documentId}/export.docx`, {
+    headers: { Authorization: `Bearer ${auth.token}`, "X-Org-Id": auth.orgId },
+    credentials: "include",
+  });
+  if (!response.ok) {
+    let body: unknown = null;
+    try {
+      body = await response.json();
+    } catch {
+      // Not JSON: keep the generic message.
+    }
+    throw new Error(resolveFailedResponseMessage(body, "The Word file couldn't be prepared."));
+  }
+  const blob = await response.blob();
+  const objectUrl = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = objectUrl;
+  anchor.download = attachmentFilename(response.headers.get("Content-Disposition")) ?? fallbackName;
+  anchor.rel = "noopener";
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  URL.revokeObjectURL(objectUrl);
 }
 
 export function retryDocument(auth: ProtocolAuth, documentId: string) {

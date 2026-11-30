@@ -38,10 +38,12 @@ BASE = "/api/v1/protocol-builder"
 
 
 @pytest.fixture(autouse=True)
-def _protocol_access_for_org_one(monkeypatch: pytest.MonkeyPatch) -> None:
+def _protocol_access_for_org_one(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     settings = get_settings()
     monkeypatch.setattr(settings, "protocol_builder_org_slugs", "org-one")
     monkeypatch.setattr(settings, "protocol_builder_member_emails", "chafic@gmail.com")
+    # Approval also files a Word copy in the Library: keep it out of the repo.
+    monkeypatch.setattr(settings, "library_file_dir", str(tmp_path / "library"))
 
 
 @pytest.fixture

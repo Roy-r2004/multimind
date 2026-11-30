@@ -6,6 +6,9 @@ Every endpoint except ``GET /access`` requires Protocol Builder access and answe
 
 from __future__ import annotations
 
+import unicodedata
+from urllib.parse import quote
+
 from fastapi import APIRouter, Body, Depends, File, Query, Response, UploadFile, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -36,8 +39,18 @@ from app.schemas.protocol_builder import (
     UpdatePromptIn,
     UpdateRuleIn,
 )
+from app.services.attachment_types import DOCX_CONTENT_TYPE
 
 router = APIRouter()
+
+
+def _attachment_disposition(filename: str) -> str:
+    """``filename`` for every client, plus RFC 5987 ``filename*`` when it isn't ASCII."""
+    fallback = unicodedata.normalize("NFKD", filename).encode("ascii", "ignore").decode("ascii")
+    disposition = f'attachment; filename="{fallback}"'
+    if fallback != filename:
+        disposition += f"; filename*=UTF-8''{quote(filename)}"
+    return disposition
 
 
 @router.get("/access", response_model=AccessOut)
@@ -255,6 +268,20 @@ async def get_document(
     db: AsyncSession = Depends(get_db),
 ):
     return await service.get_document(db, auth, document_id)
+
+
+@router.get("/documents/{document_id}/export.docx")
+async def export_document_docx(
+    document_id: str,
+    auth: AuthContext = Depends(require_protocol_builder_access),
+    db: AsyncSession = Depends(get_db),
+):
+    data, filename = await service.export_document_docx(db, auth, document_id)
+    return Response(
+        content=data,
+        media_type=DOCX_CONTENT_TYPE,
+        headers={"Content-Disposition": _attachment_disposition(filename)},
+    )
 
 
 @router.post("/documents/{document_id}/retry", response_model=DocumentOut)

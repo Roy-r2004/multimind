@@ -5,6 +5,7 @@ import {
   ArrowLeft,
   Check,
   CheckCircle2,
+  Download,
   FlaskConical,
   Loader2,
   Lock,
@@ -31,7 +32,12 @@ import {
 } from "@/components/ui/select";
 import { formatCost } from "@/lib/cost";
 import { useModels } from "@/lib/models";
-import { approveDocument, generateDocument, retryDocument } from "@/lib/protocols/api";
+import {
+  approveDocument,
+  downloadDocumentWord,
+  generateDocument,
+  retryDocument,
+} from "@/lib/protocols/api";
 import {
   protocolErrorMessage,
   protocolKeys,
@@ -292,6 +298,39 @@ function documentText(doc: ProtocolDocument): string {
   return doc.parts.length > 0
     ? doc.parts.map((part) => part.markdown).join("\n\n")
     : doc.content_markdown;
+}
+
+/** Downloads the draft on screen as an A3 Word file laid out like the alcohol originals. */
+function WordDownloadButton({
+  doc,
+  addictionName,
+}: {
+  doc: ProtocolDocument;
+  addictionName: string;
+}) {
+  const { requireAuth } = useProtocolSession();
+  const download = useMutation({
+    mutationFn: () =>
+      downloadDocumentWord(
+        requireAuth(),
+        doc.id,
+        `${addictionName} - ${kindLabel(doc.kind)} v${doc.version}.docx`,
+      ),
+    onError: (err) =>
+      toast.error(protocolErrorMessage(err, "The Word file couldn't be downloaded.")),
+  });
+  return (
+    <Button
+      size="sm"
+      variant="outline"
+      disabled={download.isPending}
+      onClick={() => download.mutate()}
+      title={`Download Draft ${doc.version} as a Word file (A3 landscape)`}
+    >
+      {download.isPending ? <Loader2 className="animate-spin" /> : <Download />}
+      Word
+    </Button>
+  );
 }
 
 function Chip({ className, children }: { className?: string; children: ReactNode }) {
@@ -578,6 +617,11 @@ function KindPanel({
 
   const running = isDocRunning(latest.status);
   const shownDoc = doc ?? latest;
+  // The draft on screen, once written: not while an older one loads or this one is being written.
+  const wordDoc =
+    (!viewingOld || older.data) && !isDocRunning(shownDoc.status) && documentText(shownDoc).trim()
+      ? shownDoc
+      : null;
   const missingTotal = latest.parts.reduce((sum, part) => sum + part.missing_ids.length, 0);
   const retryable = latest.status === "incomplete" || latest.status === "failed";
   const fromCorrection = latest.parent_document_id !== null;
@@ -645,6 +689,9 @@ function KindPanel({
                   ))}
                 </SelectContent>
               </Select>
+            )}
+            {wordDoc && (
+              <WordDownloadButton key={wordDoc.id} doc={wordDoc} addictionName={detail.name} />
             )}
             {viewingOld ? (
               <Button size="sm" variant="outline" onClick={() => setSelectedId(null)}>
