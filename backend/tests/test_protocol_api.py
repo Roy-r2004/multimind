@@ -847,3 +847,23 @@ async def test_document_versions_listed_newest_first(db: AsyncSession, auth: Aut
     assert missing_kind.status_code == 422
     assert [d["version"] for d in detail["documents"]] == [3, 1]
     assert detail["resource_plan"]["status"] == "queued"
+
+
+# --------------------------------------------------------------------------- setup
+
+
+async def test_setup_seeds_an_empty_org_once_and_reports_why_not(db: AsyncSession, auth: AuthContext):
+    chafic = await _member(db, auth, "chafic@gmail.com")
+    async with await _client_for(db, chafic) as client:
+        response = await client.post(f"{BASE}/setup")
+        assert response.status_code == 403
+    async with await _client_for(db, auth) as client:
+        first = (await client.post(f"{BASE}/setup")).json()
+        assert first == {"seeded": True, "reason": None}
+        names = [a["name"] for a in (await client.get(f"{BASE}/addictions")).json()]
+        assert names == ["Alcohol"]
+        prompts = (await client.get(f"{BASE}/prompts")).json()
+        assert prompts["framework"]["version"] == 1
+        assert "{{addiction}}" in prompts["framework"]["text"]
+        second = (await client.post(f"{BASE}/setup")).json()
+        assert second == {"seeded": False, "reason": "already set up"}
