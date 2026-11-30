@@ -115,6 +115,18 @@ class Settings(BaseSettings):
     multi_reference_extraction_model_id: str = "gpt-4.1"
     multi_reference_extraction_deadline_seconds: float = 15.0
 
+    # Protocol Builder (app/protocols). Access: org slug in the list AND (owner/admin
+    # there OR email in the member list); both comma-separated, trimmed, case-insensitive.
+    protocol_builder_org_slugs: str = "acme"
+    protocol_builder_member_emails: str = "chafic@gmail.com"
+    protocol_builder_default_model: str = "or:openai--gpt-6-astra-pro"
+    # Dedicated Protocol ARQ worker. One document is generated in 15 sequential long
+    # calls (up to 900s each), so the job timeout is hours, not minutes.
+    protocol_worker_queue_name: str = "protocols"
+    protocol_worker_concurrency: int = 2
+    protocol_worker_job_timeout_seconds: int = 14400
+    protocol_worker_keep_result_seconds: int = 3600
+
     # LLM — OpenRouter (single key for all models)
     openrouter_api_key: str | None = None
     openrouter_site_url: str | None = None
