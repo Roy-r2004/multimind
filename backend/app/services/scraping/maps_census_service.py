@@ -4955,6 +4955,18 @@ async def reconcile_run_if_drained(run_id: str) -> None:
         logger.warning("maps_run_auto_reconcile_failed run_id=%s", run_id, exc_info=True)
 
 
+async def _maps_run_job_exists(redis, run_id: str) -> bool:
+    """Whether ARQ still holds a run_maps_census_job for this run, queued or running.
+
+    Job ids are ``run_maps_census_job:{run_id}:{suffix}`` (see ``_enqueue_job``).
+    """
+    prefix = f"run_maps_census_job:{run_id}:"
+    for job_id in await redis.zrange("arq:queue", 0, -1):
+        if (job_id.decode() if isinstance(job_id, bytes) else job_id).startswith(prefix):
+            return True
+    return bool(await redis.keys(f"arq:in-progress:{prefix}*"))
+
+
 async def recover_maps_census_runs(ctx: dict) -> None:
     """Requeue Maps census runs whose worker died mid-flight (stale heartbeat).
 
@@ -4984,7 +4996,13 @@ async def recover_maps_census_runs(ctx: dict) -> None:
     execution (e.g. a genuine crash mid-batch), two concurrent executions can
     no longer double-claim/double-process a cell, double-subdivide, or both
     reach the COMPLETED/Phase-2 transition.
+
+    It also relaunches QUEUED runs whose ARQ job no longer exists (not in the
+    queue, not in progress) — e.g. lost to a restart between the API enqueueing
+    it and a worker claiming it. Without Redis in ``ctx`` it can't tell a lost
+    job from a waiting one, so it leaves queued runs alone.
     """
+    redis = ctx.get("redis") if ctx else None
     del ctx
     from datetime import timedelta
     from uuid import uuid4
@@ -5183,10 +5201,32 @@ async def recover_maps_census_runs(ctx: dict) -> None:
                     "auto_resumes": int(state.get("enrichment_auto_resume_count") or 0),
                 }
             )
+
+        lost_queued_ids: list[str] = []
+        if redis is not None:
+            waiting = (
+                await db.execute(
+                    select(MapsCensusRun).where(
+                        MapsCensusRun.status == MapsCensusStatus.QUEUED,
+                        MapsCensusRun.updated_at < cutoff,
+                    )
+                )
+            ).scalars().all()
+            for run in waiting:
+                if await _maps_run_job_exists(redis, run.id):
+                    continue
+                # Touch the run so the next tick (30s later) doesn't relaunch it again
+                # before run_census has moved it to RUNNING.
+                run.updated_at = datetime.now(UTC)
+                lost_queued_ids.append(run.id)
         await db.commit()
 
     for run_id in stale_discovery_ids:
         logger.warning("maps_census_recovering_stale_run", extra={"run_id": run_id})
+        asyncio.create_task(run_maps_census_job({}, run_id))
+
+    for run_id in lost_queued_ids:
+        logger.warning("maps_census_recovering_lost_queued_run", extra={"run_id": run_id})
         asyncio.create_task(run_maps_census_job({}, run_id))
 
     for snap in enrichment_snapshots:

@@ -414,3 +414,107 @@ async def test_watchdog_relaunches_within_the_auto_resume_budget(db, auth, monke
     await db.refresh(run)
     assert run.status == MapsCensusStatus.RUNNING
     assert (run.processing_state or {}).get("discovery_auto_resume_count") == 2
+
+
+# --------------------------------------------------------------------------- lost queued runs
+
+
+class _FakeArqRedis:
+    """Just the reads the watchdog makes: the queue's job ids and in-progress keys."""
+
+    def __init__(self, *, queued_job_ids=(), in_progress_keys=()):
+        self.queued_job_ids = [j.encode() for j in queued_job_ids]
+        self.in_progress_keys = [k.encode() for k in in_progress_keys]
+
+    async def zrange(self, key, start, end):
+        assert key == "arq:queue"
+        return list(self.queued_job_ids)
+
+    async def keys(self, pattern):
+        prefix = pattern.rstrip("*").encode()
+        return [k for k in self.in_progress_keys if k.startswith(prefix)]
+
+
+async def _create_queued_run(db, auth: AuthContext, *, age: timedelta) -> MapsCensusRun:
+    from sqlalchemy import update
+
+    run = MapsCensusRun(
+        organization_id=auth.org_id,
+        created_by=auth.user.id,
+        country_code="US",
+        country_name="United States",
+        status=MapsCensusStatus.QUEUED,
+    )
+    db.add(run)
+    await db.flush()
+    await db.execute(
+        update(MapsCensusRun)
+        .where(MapsCensusRun.id == run.id)
+        .values(updated_at=datetime.now(UTC) - age)
+    )
+    await db.commit()
+    return run
+
+
+async def _run_watchdog_capturing_spawns(db, monkeypatch, ctx) -> list[str]:
+    import asyncio
+
+    monkeypatch.setattr("app.db.session.AsyncSessionLocal", _session_factory_for(db))
+    spawned: list[str] = []
+
+    async def fake_run_maps_census_job(ctx, run_id):
+        spawned.append(run_id)
+
+    monkeypatch.setattr(
+        "app.services.scraping.maps_census_service.run_maps_census_job",
+        fake_run_maps_census_job,
+    )
+    captured_tasks = _tracking_create_task(monkeypatch, marker="fake_run_maps_census_job")
+    await recover_maps_census_runs(ctx)
+    await asyncio.gather(*captured_tasks)
+    return spawned
+
+
+@pytest.mark.asyncio
+async def test_watchdog_relaunches_queued_run_whose_job_was_lost(db, auth, monkeypatch):
+    """Kentucky incident (run aeba52fc): the run stayed "queued" for a day because its
+    ARQ job vanished (no queue entry, nothing in progress) and the watchdog only looked
+    at RUNNING runs."""
+    run = await _create_queued_run(db, auth, age=timedelta(minutes=30))
+
+    spawned = await _run_watchdog_capturing_spawns(db, monkeypatch, {"redis": _FakeArqRedis()})
+
+    assert spawned == [run.id]
+    await db.refresh(run)
+    touched = run.updated_at if run.updated_at.tzinfo else run.updated_at.replace(tzinfo=UTC)
+    assert touched > datetime.now(UTC) - timedelta(minutes=1)  # no relaunch on the next tick
+
+
+@pytest.mark.asyncio
+async def test_watchdog_leaves_queued_run_whose_job_is_still_waiting(db, auth, monkeypatch):
+    run = await _create_queued_run(db, auth, age=timedelta(minutes=30))
+    redis = _FakeArqRedis(queued_job_ids=[f"run_maps_census_job:{run.id}:abc123"])
+
+    assert await _run_watchdog_capturing_spawns(db, monkeypatch, {"redis": redis}) == []
+
+
+@pytest.mark.asyncio
+async def test_watchdog_leaves_queued_run_whose_job_is_in_progress(db, auth, monkeypatch):
+    run = await _create_queued_run(db, auth, age=timedelta(minutes=30))
+    redis = _FakeArqRedis(in_progress_keys=[f"arq:in-progress:run_maps_census_job:{run.id}:abc123"])
+
+    assert await _run_watchdog_capturing_spawns(db, monkeypatch, {"redis": redis}) == []
+
+
+@pytest.mark.asyncio
+async def test_watchdog_leaves_freshly_queued_run_alone(db, auth, monkeypatch):
+    await _create_queued_run(db, auth, age=timedelta(minutes=2))
+
+    assert await _run_watchdog_capturing_spawns(db, monkeypatch, {"redis": _FakeArqRedis()}) == []
+
+
+@pytest.mark.asyncio
+async def test_watchdog_without_redis_does_not_guess_about_queued_runs(db, auth, monkeypatch):
+    await _create_queued_run(db, auth, age=timedelta(minutes=30))
+
+    assert await _run_watchdog_capturing_spawns(db, monkeypatch, {}) == []
