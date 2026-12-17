@@ -12,10 +12,7 @@ import { FacilityDossier } from "@/components/scraping/FacilityDossier";
 import { FacilityRoster } from "@/components/scraping/FacilityRoster";
 import { LiveSiteActivity } from "@/components/scraping/LiveSiteActivity";
 import { StageFlight, buildFlightStages } from "@/components/scraping/StageFlight";
-import {
-  ResultsExplosion,
-  type ExplosionMode,
-} from "@/components/scraping/ResultsExplosion";
+import { ResultsExplosion, type ExplosionMode } from "@/components/scraping/ResultsExplosion";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { useAuth } from "@/lib/auth";
@@ -54,11 +51,7 @@ export const Route = createFileRoute("/scraping/$missionId/executions/$execution
 });
 
 const TERMINAL_EXECUTION_STATUSES = ["completed", "failed", "cancelled"];
-const TERMINAL_EVENT_TYPES = [
-  "execution_completed",
-  "execution_failed",
-  "execution_cancelled",
-];
+const TERMINAL_EVENT_TYPES = ["execution_completed", "execution_failed", "execution_cancelled"];
 /** A refresh refetches nine endpoints, so keep bursts of events from stacking them up. */
 const REFRESH_DEBOUNCE_MS = 3000;
 /** Long censuses emit thousands of events; rendering them all is what stalls the page. */
@@ -279,9 +272,7 @@ function ScrapingExecutionPage() {
             const frames = buffer.split("\n\n");
             buffer = frames.pop() ?? "";
             for (const frame of frames) {
-              const dataLine = frame
-                .split("\n")
-                .find((line) => line.startsWith("data: "));
+              const dataLine = frame.split("\n").find((line) => line.startsWith("data: "));
               if (!dataLine) continue;
               const event = JSON.parse(dataLine.slice(6)) as ScrapingEvent;
               if (event.sequence_number <= lastSequenceRef.current) continue;
@@ -350,16 +341,26 @@ function ScrapingExecutionPage() {
     [sourceCandidates],
   );
   const failedQueryCount = discoveryQueries.filter((query) => query.status === "failed").length;
-  const selectedRetrievalCount = tasks.filter((task) => task.task_type === "retrieve_source").length;
-  const successfulRetrievalCount = retrievalAttempts.filter((attempt) => attempt.status === "succeeded").length;
-  const blockedRetrievalCount = retrievalAttempts.filter((attempt) => attempt.status === "blocked_by_robots").length;
+  const selectedRetrievalCount = tasks.filter(
+    (task) => task.task_type === "retrieve_source",
+  ).length;
+  const successfulRetrievalCount = retrievalAttempts.filter(
+    (attempt) => attempt.status === "succeeded",
+  ).length;
+  const blockedRetrievalCount = retrievalAttempts.filter(
+    (attempt) => attempt.status === "blocked_by_robots",
+  ).length;
   const unsupportedRetrievalCount = retrievalAttempts.filter(
     (attempt) => attempt.status === "unsupported_content_type",
   ).length;
   const failedRetrievalCount = retrievalAttempts.filter(
-    (attempt) => !["succeeded", "blocked_by_robots", "unsupported_content_type"].includes(attempt.status),
+    (attempt) =>
+      !["succeeded", "blocked_by_robots", "unsupported_content_type"].includes(attempt.status),
   ).length;
-  const downloadedBytes = sourceDocuments.reduce((total, document) => total + document.byte_size, 0);
+  const downloadedBytes = sourceDocuments.reduce(
+    (total, document) => total + document.byte_size,
+    0,
+  );
   const candidatesById = useMemo(
     () => new Map(sourceCandidates.map((candidate) => [candidate.id, candidate])),
     [sourceCandidates],
@@ -472,7 +473,9 @@ function ScrapingExecutionPage() {
             </Link>
           }
         />
-        {loading && <DreamPanel className="mt-8 text-sm text-muted-foreground">Loading results…</DreamPanel>}
+        {loading && (
+          <DreamPanel className="mt-8 text-sm text-muted-foreground">Loading results…</DreamPanel>
+        )}
         {error && <DreamPanel className="mt-8 text-sm text-rose-600">{error}</DreamPanel>}
         {detail && execution && (
           <div className="mt-8 space-y-5">
@@ -514,7 +517,10 @@ function ScrapingExecutionPage() {
 
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
               <Metric label="Review" value={execution.result_counts.review ?? 0} />
-              <Metric label="Completeness" value={`${execution.completeness_percent.toFixed(0)}%`} />
+              <Metric
+                label="Completeness"
+                value={`${execution.completeness_percent.toFixed(0)}%`}
+              />
               <Metric
                 label="Mission profile"
                 value={execution.mission_profile?.replaceAll("_", " ") ?? "default"}
@@ -543,10 +549,12 @@ function ScrapingExecutionPage() {
               <div className="space-y-3">
                 <DreamPanel className="p-4">
                   <div className="flex flex-wrap items-center gap-2">
-                    {([
-                      ["all", "All", facilityCounts.all],
-                      ["review", "Review", facilityCounts.review],
-                    ] as const).map(([value, label, count]) => (
+                    {(
+                      [
+                        ["all", "All", facilityCounts.all],
+                        ["review", "Review", facilityCounts.review],
+                      ] as const
+                    ).map(([value, label, count]) => (
                       <Button
                         key={value}
                         type="button"
@@ -565,30 +573,29 @@ function ScrapingExecutionPage() {
                   </div>
                 </DreamPanel>
                 <div className="grid h-[min(70vh,42rem)] min-h-[28rem] gap-4 lg:grid-cols-[minmax(0,18rem)_minmax(0,1fr)] xl:grid-cols-[minmax(0,22rem)_minmax(0,1fr)]">
-                <div className="min-h-0 min-w-0">
-                  <FacilityRoster
-                    facilities={visibleFacilities}
-                    selectedId={selectedFacilityId}
-                    onSelect={setSelectedFacilityId}
-                  />
+                  <div className="min-h-0 min-w-0">
+                    <FacilityRoster
+                      facilities={visibleFacilities}
+                      selectedId={selectedFacilityId}
+                      onSelect={setSelectedFacilityId}
+                    />
+                  </div>
+                  <div className="min-h-0 min-w-0">
+                    <FacilityDossier
+                      detail={facilityDetail}
+                      loading={facilityDetailLoading}
+                      error={facilityDetailError}
+                      onBack={() => setSelectedFacilityId(null)}
+                    />
+                  </div>
                 </div>
-                <div className="min-h-0 min-w-0">
-                  <FacilityDossier
-                    detail={facilityDetail}
-                    loading={facilityDetailLoading}
-                    error={facilityDetailError}
-                    onBack={() => setSelectedFacilityId(null)}
-                  />
-                </div>
-              </div>
               </div>
             )}
 
             <details className="rounded-2xl border border-border bg-card/60 p-4 backdrop-blur-md">
               <summary className="cursor-pointer text-sm font-medium text-foreground">
-                Sources & pages (
-                {Math.max(sourceCandidates.length, execution.sources_discovered)} sources ·{" "}
-                {Math.max(sourceDocuments.length, execution.documents_found)} pages)
+                Sources & pages ({Math.max(sourceCandidates.length, execution.sources_discovered)}{" "}
+                sources · {Math.max(sourceDocuments.length, execution.documents_found)} pages)
               </summary>
               <div className="mt-4 space-y-4">
                 <div className="max-h-[28rem] overflow-auto rounded-xl border border-border">
@@ -669,7 +676,9 @@ function ScrapingExecutionPage() {
                       >
                         <div className="flex flex-wrap items-center gap-2">
                           <Badge variant="secondary">{agent.status}</Badge>
-                          <span className="font-medium text-foreground">{agent.planned_agent_name}</span>
+                          <span className="font-medium text-foreground">
+                            {agent.planned_agent_name}
+                          </span>
                         </div>
                         <p className="mt-1 text-white/45">{agent.current_action ?? "Idle"}</p>
                       </button>
@@ -678,10 +687,15 @@ function ScrapingExecutionPage() {
                 </DreamPanel>
                 <GridSection title="Tasks" rows={filteredTasks.map(formatTaskRow)} />
                 <GridSection title="Coverage" rows={filteredCoverage.map(formatCoverageRow)} />
-                <GridSection title="Discovery Queries" rows={discoveryQueries.map(formatQueryRow)} />
+                <GridSection
+                  title="Discovery Queries"
+                  rows={discoveryQueries.map(formatQueryRow)}
+                />
                 <GridSection
                   title="Retrieval Attempts"
-                  rows={retrievalAttempts.map((attempt) => formatAttemptRow(attempt, candidatesById))}
+                  rows={retrievalAttempts.map((attempt) =>
+                    formatAttemptRow(attempt, candidatesById),
+                  )}
                 />
                 <GridSection
                   title="Source Documents"
@@ -705,7 +719,12 @@ function ScrapingExecutionPage() {
                   </div>
                 </DreamPanel>
                 {detail.can_delete && (
-                  <Button type="button" variant="destructive" disabled={acting} onClick={() => setShowDelete(true)}>
+                  <Button
+                    type="button"
+                    variant="destructive"
+                    disabled={acting}
+                    onClick={() => setShowDelete(true)}
+                  >
                     Delete scrape
                   </Button>
                 )}
@@ -723,8 +742,8 @@ function ScrapingExecutionPage() {
       >
         <div className="space-y-4">
           <p className={dreamMutedClass}>
-            Delete this terminal source discovery execution campaign? This permanently deletes tasks, coverage
-            history, and event history. This action cannot be undone.
+            Delete this terminal source discovery execution campaign? This permanently deletes
+            tasks, coverage history, and event history. This action cannot be undone.
           </p>
           <div className="flex justify-end gap-2">
             <Button
@@ -736,7 +755,12 @@ function ScrapingExecutionPage() {
             >
               Cancel
             </Button>
-            <Button type="button" variant="destructive" disabled={acting} onClick={() => void handleDelete()}>
+            <Button
+              type="button"
+              variant="destructive"
+              disabled={acting}
+              onClick={() => void handleDelete()}
+            >
               {acting ? "Deleting..." : "Delete Execution"}
             </Button>
           </div>
@@ -854,18 +878,16 @@ function safeHostname(value?: string | null) {
 }
 
 function deriveStageStates(events: ScrapingEvent[]) {
-  const latest = [...events]
-    .reverse()
-    .find((event) => event.event_type === "stage_progress");
+  const latest = [...events].reverse().find((event) => event.event_type === "stage_progress");
   const stageStates = latest?.metadata_json?.stage_states;
   if (!stageStates || typeof stageStates !== "object") {
     return undefined;
   }
   return {
-    discover: readStageState(stageStates.discover),
-    verify: readStageState(stageStates.verify),
-    cite: readStageState(stageStates.cite),
-    clean: readStageState(stageStates.clean),
+    discover: readStageState("discover" in stageStates ? stageStates.discover : undefined),
+    verify: readStageState("verify" in stageStates ? stageStates.verify : undefined),
+    cite: readStageState("cite" in stageStates ? stageStates.cite : undefined),
+    clean: readStageState("clean" in stageStates ? stageStates.clean : undefined),
   };
 }
 

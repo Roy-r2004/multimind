@@ -6,7 +6,7 @@ export { resolveFailedResponseMessage } from "@/lib/api/errorMessage";
 export const DEFAULT_TIMEOUT_MS = 60_000;
 
 function resolveApiBase(): string {
-  return (import.meta.env.VITE_API_URL ?? "/api/v1").replace(/\/$/, "");
+  return (import.meta.env?.VITE_API_URL ?? "/api/v1").replace(/\/$/, "");
 }
 
 type RequestOptions = {

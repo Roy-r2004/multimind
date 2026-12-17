@@ -1,4 +1,16 @@
 node_modules
+.tmp
+.pytest_cache
+.ruff_cache
+.venv
+backend/.venv
+backend/.pytest_cache
+backend/.ruff_cache
+**/__pycache__
+**/.pytest*/
+**/.test-tmp*/
+**/.tmp/
+serper-maps-test
 dist
 .output
 .vinxi

@@ -28,12 +28,43 @@ function MapsPage() {
     }
     setLoading(true);
     setError(null);
-    void listMapsCensusRuns(auth)
-      .then(setRuns)
-      .catch((err) =>
-        setError(err instanceof Error ? err.message : "Failed to load Maps census runs"),
-      )
-      .finally(() => setLoading(false));
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    async function load() {
+      if (timer) clearTimeout(timer);
+      try {
+        const updated = await listMapsCensusRuns(auth!);
+        if (cancelled) return;
+        setRuns(updated);
+        setError(null);
+        // Match the details page's cadence only while work is in progress.
+        if (
+          updated.some(
+            (run) =>
+              run.status === "queued" ||
+              run.status === "running" ||
+              run.phase2_status === "running",
+          )
+        ) {
+          timer = setTimeout(load, 5000);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setError(err instanceof Error ? err.message : "Failed to load Maps census runs");
+        }
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    }
+    void load();
+    // Also pick up edits made in another tab without polling completed runs.
+    const handleFocus = () => void load();
+    window.addEventListener("focus", handleFocus);
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+      window.removeEventListener("focus", handleFocus);
+    };
   }, [authHeaders, navigate]);
 
   function handleDelete(runId: string) {

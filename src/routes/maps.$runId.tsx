@@ -1,6 +1,7 @@
 import { createFileRoute, Link, useNavigate, useParams } from "@tanstack/react-router";
 import {
   ArrowLeft,
+  BedDouble,
   Building2,
   Check,
   ChevronLeft,
@@ -36,11 +37,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { formatCost } from "@/lib/cost";
 import { countryFlagEmoji, getFlagColors } from "@/lib/maps/countryVisuals";
-import {
-  EXPORT_COLUMNS,
-  placeToExportRow,
-  sortPlacesForExport,
-} from "@/lib/maps/exportDisplay";
+import { EXPORT_COLUMNS, placeToExportRow, sortPlacesForExport } from "@/lib/maps/exportDisplay";
 import { cn } from "@/lib/utils";
 import { useAuth } from "@/lib/auth";
 import {
@@ -55,11 +52,7 @@ import {
   refreshMapsCensusWebsites,
   updateMapsCensusPlace,
 } from "@/lib/maps/api";
-import {
-  draftFromPlace,
-  payloadFromDraft,
-  type PlaceEditDraft,
-} from "@/lib/maps/placeEdit";
+import { draftFromPlace, payloadFromDraft, type PlaceEditDraft } from "@/lib/maps/placeEdit";
 import type {
   MapsCensusCellItem,
   MapsCensusRunDetail,
@@ -173,6 +166,7 @@ function MapsRunDetailPage() {
 
         if (
           ACTIVE_STATUSES.has(runDetail.status) ||
+          runDetail.phase2_status === "running" ||
           enrichmentStillRunning(runDetail, phase2Resp.items, enrichmentPollUntil)
         ) {
           timer = setTimeout(load, POLL_INTERVAL_MS);
@@ -266,6 +260,7 @@ function MapsRunDetailPage() {
       setPhase2Places((prev) => prev.map((row) => (row.id === updated.id ? updated : row)));
       setPhase1Places((prev) => prev.map((row) => (row.id === updated.id ? updated : row)));
       handleCancelEdit();
+      setPollTick((tick) => tick + 1);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to save facility");
     } finally {
@@ -319,7 +314,9 @@ function MapsRunDetailPage() {
     }
   }
 
-  const locationScope = run?.state_name ? `${run.state_name}, ${run.country_name}` : run?.country_name;
+  const locationScope = run?.state_name
+    ? `${run.state_name}, ${run.country_name}`
+    : run?.country_name;
 
   const phase1Rows = useMemo(() => {
     if (!run) return [];
@@ -368,7 +365,7 @@ function MapsRunDetailPage() {
               <DreamPanel className="mt-6 text-sm text-rose-600">{run.error_message}</DreamPanel>
             )}
 
-            <div className="mt-8 grid grid-cols-2 gap-4 sm:grid-cols-4">
+            <div className="mt-8 grid grid-cols-1 gap-4 min-[360px]:grid-cols-2 sm:grid-cols-3 xl:grid-cols-5">
               <MapsStatCard
                 icon={<Building2 className="size-4" />}
                 label="Relevant facilities"
@@ -380,6 +377,12 @@ function MapsRunDetailPage() {
                 tone="teal"
                 emphasize
                 isLive={liveStats !== null && ACTIVE_STATUSES.has(run.status)}
+              />
+              <MapsStatCard
+                icon={<BedDouble className="size-4" />}
+                label="Total beds"
+                value={(run.total_beds ?? 0).toLocaleString()}
+                tone="teal"
               />
               <MapsStatCard
                 icon={<Search className="size-4" />}
@@ -406,7 +409,13 @@ function MapsRunDetailPage() {
               />
             </div>
 
-            <MapsAdminRecoveryCard runId={runId} />
+            <MapsAdminRecoveryCard
+              runId={runId}
+              onRecoveryStarted={() => {
+                setEnrichmentPollUntil(Date.now() + 15 * 60 * 1000);
+                setPollTick((tick) => tick + 1);
+              }}
+            />
 
             <Tabs
               value={activeTab}
@@ -467,31 +476,29 @@ function MapsRunDetailPage() {
               <TabsContent value="phase2" className="mt-4">
                 {run.phase2_status === "pending" ? (
                   <DreamPanel className="p-6 text-sm text-muted-foreground">
-                    Phase 2 hasn't run yet. It starts automatically once Phase 1 discovery
-                    completes — eligible facilities will appear here after the strict
-                    eligibility gate runs.
+                    Phase 2 hasn't run yet. It starts automatically once Phase 1 discovery completes
+                    — eligible facilities will appear here after the strict eligibility gate runs.
                   </DreamPanel>
                 ) : run.phase2_status === "failed" ? (
                   <DreamPanel className="p-6 text-sm text-rose-600">
-                    Phase 2 failed to complete. Check the run's error details, then retry from
-                    the admin dashboard.
+                    Phase 2 failed to complete. Check the run's error details, then retry from the
+                    admin dashboard.
                   </DreamPanel>
                 ) : run.phase2_status === "stalled" ? (
                   <DreamPanel className="p-6 text-sm text-amber-600">
-                    Phase 2 hasn't reported progress in a while and may be stuck. It could still
-                    be processing a slow batch — check back shortly, or ask an admin to verify
-                    the worker before retrying.
+                    Phase 2 hasn't reported progress in a while and may be stuck. It could still be
+                    processing a slow batch — check back shortly, or ask an admin to verify the
+                    worker before retrying.
                   </DreamPanel>
                 ) : run.phase2_status === "awaiting_enrichment" ? (
                   <DreamPanel className="p-6 text-sm text-amber-600">
                     The eligibility gate kept candidates for this country, but they haven't been
-                    enriched yet — click "Enrich with AI" above to classify them. This is not
-                    the same as zero eligible facilities; nothing has been evaluated yet.
+                    enriched yet — click "Enrich with AI" above to classify them. This is not the
+                    same as zero eligible facilities; nothing has been evaluated yet.
                   </DreamPanel>
                 ) : run.phase2_status === "completed" && phase2Meta.total === 0 ? (
                   <DreamPanel className="p-6 text-sm text-muted-foreground">
-                    Phase 2 completed — no facilities passed the eligibility gate for this
-                    country.
+                    Phase 2 completed — no facilities passed the eligibility gate for this country.
                   </DreamPanel>
                 ) : (
                   <>
@@ -531,7 +538,9 @@ function MapsRunDetailPage() {
                     />
                     <PaginationControls
                       meta={phase2Meta}
-                      onPrev={() => setPhase2Offset((offset) => Math.max(0, offset - PHASE_PAGE_SIZE))}
+                      onPrev={() =>
+                        setPhase2Offset((offset) => Math.max(0, offset - PHASE_PAGE_SIZE))
+                      }
                       onNext={() => setPhase2Offset((offset) => offset + PHASE_PAGE_SIZE)}
                     />
                   </>
@@ -698,95 +707,95 @@ function FacilitiesExportTable({
                 const isEditing = Boolean(onEdit) && editingPlaceId === place.id;
                 const isSaving = savingPlaceId === place.id;
                 return (
-                <tr
-                  key={place.id}
-                  className={cn(
-                    "border-b border-border/60 align-top",
-                    "odd:bg-background even:bg-muted/15",
-                    !place.export_eligible && "opacity-75",
-                  )}
-                >
-                  {EXPORT_COLUMNS.map((column) => (
-                    <ExportTableCell
-                      key={`${place.id}-${column}`}
-                      column={column}
-                      value={cells[column]}
-                      draft={isEditing ? editDraft : null}
-                      disabled={isSaving}
-                      onDraftChange={isEditing ? onDraftChange : undefined}
-                    />
-                  ))}
-                  {showActions && (
-                    <td className="px-3 py-2.5 align-top">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        {onEdit && isEditing ? (
-                          <>
+                  <tr
+                    key={place.id}
+                    className={cn(
+                      "border-b border-border/60 align-top",
+                      "odd:bg-background even:bg-muted/15",
+                      !place.export_eligible && "opacity-75",
+                    )}
+                  >
+                    {EXPORT_COLUMNS.map((column) => (
+                      <ExportTableCell
+                        key={`${place.id}-${column}`}
+                        column={column}
+                        value={cells[column]}
+                        draft={isEditing ? editDraft : null}
+                        disabled={isSaving}
+                        onDraftChange={isEditing ? onDraftChange : undefined}
+                      />
+                    ))}
+                    {showActions && (
+                      <td className="px-3 py-2.5 align-top">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {onEdit && isEditing ? (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => onSave?.(place)}
+                                disabled={isSaving}
+                                aria-label={`Save ${place.canonical_name}`}
+                                className="inline-flex items-center gap-1 rounded-lg border border-border px-2 py-1 text-xs font-medium text-foreground transition hover:bg-muted/50 disabled:opacity-50"
+                              >
+                                {isSaving ? (
+                                  <Loader2 className="size-3.5 animate-spin" />
+                                ) : (
+                                  <Check className="size-3.5" />
+                                )}
+                                Save
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => onDelete?.(place)}
+                                disabled={isSaving}
+                                aria-label={`Delete ${place.canonical_name}`}
+                                className="inline-flex items-center gap-1 rounded-lg bg-rose-600 px-2 py-1 text-xs font-medium text-white transition hover:bg-rose-700 disabled:opacity-50"
+                              >
+                                <Trash2 className="size-3.5" />
+                                Delete Row
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => onCancel?.()}
+                                disabled={isSaving}
+                                aria-label="Cancel editing"
+                                className="inline-flex items-center gap-1 rounded-lg border border-border px-2 py-1 text-xs font-medium text-muted-foreground transition hover:bg-muted/50 disabled:opacity-50"
+                              >
+                                <X className="size-3.5" />
+                                Cancel
+                              </button>
+                            </>
+                          ) : onEdit ? (
                             <button
                               type="button"
-                              onClick={() => onSave?.(place)}
-                              disabled={isSaving}
-                              aria-label={`Save ${place.canonical_name}`}
-                              className="inline-flex items-center gap-1 rounded-lg border border-border px-2 py-1 text-xs font-medium text-foreground transition hover:bg-muted/50 disabled:opacity-50"
+                              onClick={() => onEdit(place)}
+                              disabled={Boolean(editingPlaceId) || isSaving}
+                              aria-label={`Edit ${place.canonical_name}`}
+                              className="inline-flex items-center gap-1 rounded-lg border border-border px-2 py-1 text-xs font-medium text-muted-foreground transition hover:text-foreground hover:bg-muted/50 disabled:opacity-50"
                             >
-                              {isSaving ? (
+                              <Pencil className="size-3.5" />
+                              Edit
+                            </button>
+                          ) : null}
+                          {onRemove && (
+                            <button
+                              type="button"
+                              onClick={() => onRemove(place.id)}
+                              disabled={removingPlaceId === place.id}
+                              aria-label={`Remove ${place.canonical_name}`}
+                              className="inline-flex items-center gap-1 rounded-lg border border-border px-2 py-1 text-xs font-medium text-muted-foreground transition hover:border-rose-300 hover:text-rose-600 disabled:opacity-50"
+                            >
+                              {removingPlaceId === place.id ? (
                                 <Loader2 className="size-3.5 animate-spin" />
                               ) : (
-                                <Check className="size-3.5" />
+                                <Trash2 className="size-3.5" />
                               )}
-                              Save
                             </button>
-                            <button
-                              type="button"
-                              onClick={() => onDelete?.(place)}
-                              disabled={isSaving}
-                              aria-label={`Delete ${place.canonical_name}`}
-                              className="inline-flex items-center gap-1 rounded-lg bg-rose-600 px-2 py-1 text-xs font-medium text-white transition hover:bg-rose-700 disabled:opacity-50"
-                            >
-                              <Trash2 className="size-3.5" />
-                              Delete Row
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => onCancel?.()}
-                              disabled={isSaving}
-                              aria-label="Cancel editing"
-                              className="inline-flex items-center gap-1 rounded-lg border border-border px-2 py-1 text-xs font-medium text-muted-foreground transition hover:bg-muted/50 disabled:opacity-50"
-                            >
-                              <X className="size-3.5" />
-                              Cancel
-                            </button>
-                          </>
-                        ) : onEdit ? (
-                          <button
-                            type="button"
-                            onClick={() => onEdit(place)}
-                            disabled={Boolean(editingPlaceId) || isSaving}
-                            aria-label={`Edit ${place.canonical_name}`}
-                            className="inline-flex items-center gap-1 rounded-lg border border-border px-2 py-1 text-xs font-medium text-muted-foreground transition hover:text-foreground hover:bg-muted/50 disabled:opacity-50"
-                          >
-                            <Pencil className="size-3.5" />
-                            Edit
-                          </button>
-                        ) : null}
-                        {onRemove && (
-                          <button
-                            type="button"
-                            onClick={() => onRemove(place.id)}
-                            disabled={removingPlaceId === place.id}
-                            aria-label={`Remove ${place.canonical_name}`}
-                            className="inline-flex items-center gap-1 rounded-lg border border-border px-2 py-1 text-xs font-medium text-muted-foreground transition hover:border-rose-300 hover:text-rose-600 disabled:opacity-50"
-                          >
-                            {removingPlaceId === place.id ? (
-                              <Loader2 className="size-3.5 animate-spin" />
-                            ) : (
-                              <Trash2 className="size-3.5" />
-                            )}
-                          </button>
-                        )}
-                      </div>
-                    </td>
-                  )}
-                </tr>
+                          )}
+                        </div>
+                      </td>
+                    )}
+                  </tr>
                 );
               })
             )}
@@ -854,9 +863,7 @@ function ExportTableCell({
             rows={2}
             value={fieldValue}
             disabled={disabled}
-            onChange={(event) =>
-              onDraftChange({ ...draft, [draftKey]: event.target.value })
-            }
+            onChange={(event) => onDraftChange({ ...draft, [draftKey]: event.target.value })}
             className={cn(inputClass, "min-h-[2.5rem] resize-y")}
           />
         ) : (
@@ -867,9 +874,7 @@ function ExportTableCell({
             inputMode={NUMERIC_COLUMNS.has(column) ? "numeric" : undefined}
             value={fieldValue}
             disabled={disabled}
-            onChange={(event) =>
-              onDraftChange({ ...draft, [draftKey]: event.target.value })
-            }
+            onChange={(event) => onDraftChange({ ...draft, [draftKey]: event.target.value })}
             className={inputClass}
           />
         )}
@@ -990,8 +995,8 @@ function MapsRunHero({
               )}
             </div>
             <p className="mt-2 max-w-2xl text-sm leading-relaxed text-white/75">
-              Non-government inpatient addiction rehab census — private/NGO centers and
-              private addictologues. Search keywords and export columns in spreadsheet view.
+              Non-government inpatient addiction rehab census — private/NGO centers and private
+              addictologues. Search keywords and export columns in spreadsheet view.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-3">

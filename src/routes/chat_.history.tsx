@@ -18,7 +18,7 @@ import type { Chat } from "@/lib/mock";
 import { useChatStore } from "@/lib/store";
 import { cn } from "@/lib/utils";
 
-export const Route = createFileRoute("/chat/history")({
+export const Route = createFileRoute("/chat_/history")({
   head: () => ({ meta: [{ title: "Chat history - MultiAI" }] }),
   component: ChatHistoryPage,
 });
@@ -105,10 +105,7 @@ function ChatHistoryPage() {
 
   // Mock/offline mode has no pagination endpoint — the full list already
   // lives in memory, so render it straight from the store, always live.
-  const mockVisible = useMemo(
-    () => filterChatsByTitle(chats, activeQuery),
-    [chats, activeQuery],
-  );
+  const mockVisible = useMemo(() => filterChatsByTitle(chats, activeQuery), [chats, activeQuery]);
 
   // Keep already-loaded API-mode rows in sync with renames, deletes, and the
   // chat-title SSE stream, all of which land in the global chat store.

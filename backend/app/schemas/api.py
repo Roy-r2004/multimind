@@ -725,6 +725,8 @@ class MapsCensusRunSummary(BaseModel):
     # {keep, review}). Phone/website are optional and never gate this.
     # Computed live, never cached/stale.
     accepted_facilities_count: int = 0
+    # Live sum of recorded nonnegative bed_count values in the same eligible set.
+    total_beds: int = 0
     # Reliable, persisted-state-derived Phase 2 execution status: pending /
     # running / awaiting_enrichment / stalled / completed / failed. Zero
     # accepted_facilities_count with phase2_status=="completed" means

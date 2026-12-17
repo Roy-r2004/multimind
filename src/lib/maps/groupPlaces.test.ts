@@ -23,6 +23,20 @@ function place(id: string, name: string, website: string | null): MapsPlaceItem 
     confidence_score: null,
     discovered_via_query: null,
     has_photo: false,
+    contact_email: null,
+    verification_tier: "verified",
+    export_eligible: true,
+    enrichment_status: "completed",
+    addictions_treated: [],
+    languages_spoken: [],
+    treatment_price: null,
+    bed_count: null,
+    max_beds: null,
+    verification_verdict: null,
+    verification_reason: null,
+    verification_source_url: null,
+    keep_drop_decision: "keep",
+    manually_excluded: false,
   };
 }
 

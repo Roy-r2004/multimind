@@ -27,6 +27,8 @@ export type MapsCensusRunSummary = {
    * predicate as the Phase 2 Eligible tab (acceptedOnly filter) and the
    * Excel export. */
   accepted_facilities_count: number;
+  /** Recorded bed_count sum across the complete Phase 2 eligible set. */
+  total_beds: number;
   /** Reliable, persisted-state-derived Phase 2 execution status — never
    * inferred from accepted_facilities_count alone (zero accepted after a
    * genuinely completed pass is distinct from Phase 2 never having run).
@@ -38,13 +40,7 @@ export type MapsCensusRunSummary = {
    * enrichment's own watchdog gave up on a stuck pass — evidence, not
    * proof, of a crashed worker; treat it as "possibly stuck", not as a
    * confirmed failure. */
-  phase2_status:
-    | "pending"
-    | "running"
-    | "awaiting_enrichment"
-    | "stalled"
-    | "completed"
-    | "failed";
+  phase2_status: "pending" | "running" | "awaiting_enrichment" | "stalled" | "completed" | "failed";
   enrichment_refresh_completed_at: string | null;
   started_at: string | null;
   completed_at: string | null;

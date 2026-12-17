@@ -1,5 +1,5 @@
 import type { SelectionLocator } from "./verdictSelectionNavigation.ts";
-import type { ApiTurn } from "@/lib/api/types";
+import type { ApiChat, ApiTurn } from "@/lib/api/types";
 
 export type PinnedVerdict = {
   id?: string;
@@ -41,9 +41,7 @@ export function verdictPinRequest(
 export function isVerdictPinned(pins: PinnedVerdict[], verdictId: string | undefined): boolean {
   return Boolean(
     verdictId &&
-      pins.some(
-        (pin) => pin.verdictId === verdictId && !pin.answerId && pin.pinType !== "selection",
-      ),
+    pins.some((pin) => pin.verdictId === verdictId && !pin.answerId && pin.pinType !== "selection"),
   );
 }
 
@@ -82,11 +80,11 @@ export function pinnedMenuLabel(pins: PinnedVerdict[]): string {
 }
 
 export function partitionPinsForApi(pins: PinnedVerdict[]): {
-  pinned_verdicts: ApiPinRow[];
-  pinned_answers: ApiPinRow[];
+  pinned_verdicts: ApiChat["pinned_verdicts"];
+  pinned_answers: NonNullable<ApiChat["pinned_answers"]>;
 } {
-  const pinned_verdicts: ApiPinRow[] = [];
-  const pinned_answers: ApiPinRow[] = [];
+  const pinned_verdicts: ApiChat["pinned_verdicts"] = [];
+  const pinned_answers: NonNullable<ApiChat["pinned_answers"]> = [];
   for (const pin of pins) {
     const row: ApiPinRow = {
       id: pin.id,
@@ -97,9 +95,17 @@ export function partitionPinsForApi(pins: PinnedVerdict[]): {
       turn_id: pin.turnId,
     };
     if (pin.answerId) {
-      pinned_answers.push({ ...row, answer_id: pin.answerId });
+      pinned_answers.push({
+        ...row,
+        pin_type: pin.pinType === "selection" ? "selection" : "answer",
+        answer_id: pin.answerId,
+      });
     } else if (pin.verdictId) {
-      pinned_verdicts.push({ ...row, verdict_id: pin.verdictId });
+      pinned_verdicts.push({
+        ...row,
+        pin_type: pin.pinType === "selection" ? "selection" : "verdict",
+        verdict_id: pin.verdictId,
+      });
     }
   }
   return { pinned_verdicts, pinned_answers };
