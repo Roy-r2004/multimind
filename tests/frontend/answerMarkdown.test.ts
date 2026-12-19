@@ -250,7 +250,7 @@ test("wide tables stay intact for horizontal scrolling", () => {
   const source = `| ${header} |\n| ${delimiter} |\n| ${body} |`;
   assert.equal(presentAnswerMarkdown(source), source);
   assert.equal(cells(source.split("\n")[2]).length, 12);
-  assert.match(messageContentSrc, /min-w-0 max-w-full overflow-x-auto rounded-lg border/);
+  assert.match(messageContentSrc, /min-w-0 max-w-full overflow-auto rounded-lg border/);
   assert.match(messageContentSrc, /min-w-\[36rem\] table-auto/);
   assert.match(stylesSrc, /\.message-content \{\s*max-width: 100%;\s*min-width: 0;\s*\}/);
 });
@@ -303,8 +303,8 @@ test("ordinary answers and carriage returns stay stable", () => {
 test("Copy, Pin, Verdict, and Council still render the stored answer", () => {
   assert.match(messageContentSrc, /presentAnswerMarkdown\(cleaned\)/);
   assert.match(messageContentSrc, /remarkPlugins=\{\[remarkGfm, remarkBreaks\]\}/);
-  assert.match(chatSrc, /<MessageContent>\{a\?\.text \?\? ""\}<\/MessageContent>/);
-  assert.match(chatSrc, /<MessageContent variant="verdict">\{turn\.verdict\.text\}<\/MessageContent>/);
+  assert.match(chatSrc, /<MessageContent stickyHeadings>\{a\?\.text \?\? ""\}<\/MessageContent>/);
+  assert.match(chatSrc, /<MessageContent variant="verdict" stickyHeadings>\{turn\.verdict\.text\}<\/MessageContent>/);
   assert.match(chatSrc, /text=\{singleAi\.copyText\}/);
   assert.match(chatSrc, /text=\{turn\.verdict\.text\}/);
   assert.match(chatSrc, /data-testid="single-ai-pin"/);

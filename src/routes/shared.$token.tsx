@@ -149,7 +149,7 @@ function SharedTurn({ turn }: { turn: ApiSharedChat["turns"][number] }) {
           return (
             <div
               key={a.model_id}
-              className="min-w-0 w-full overflow-hidden rounded-2xl border border-border border-l-[3px] bg-card p-4 shadow-[0_1px_0_oklch(1_0_0/0.8)_inset,0_8px_28px_oklch(0.45_0.04_240/0.06)] sm:p-5"
+              className="min-w-0 w-full overflow-clip rounded-2xl border border-border border-l-[3px] bg-card p-4 shadow-[0_1px_0_oklch(1_0_0/0.8)_inset,0_8px_28px_oklch(0.45_0.04_240/0.06)] sm:p-5"
               style={{ borderLeftColor: color }}
             >
               <div className="space-y-2">
@@ -176,7 +176,7 @@ function SharedTurn({ turn }: { turn: ApiSharedChat["turns"][number] }) {
                   onToggle={() => toggleAnswerExpansion(a.model_id)}
                   contentKey={a.text ?? "-"}
                 >
-                  <MessageContent>{a.text ?? "-"}</MessageContent>
+                  <MessageContent stickyHeadings>{a.text ?? "-"}</MessageContent>
                 </ExpandableAnswer>
               </div>
             </div>
@@ -200,7 +200,7 @@ function SharedTurn({ turn }: { turn: ApiSharedChat["turns"][number] }) {
 
   const verdictBlock = turn.verdict ? (
     <div className="w-full pt-2" data-testid="shared-verdict">
-      <div className="rounded-2xl border-2 border-primary/30 bg-primary/[0.04] p-5 shadow-[0_1px_0_oklch(1_0_0/0.9)_inset,0_16px_44px_oklch(0.55_0.1_240/0.14)] sm:p-6">
+      <div className="answer-surface-verdict rounded-2xl border-2 border-primary/30 bg-(--answer-surface) p-5 shadow-[0_1px_0_oklch(1_0_0/0.9)_inset,0_16px_44px_oklch(0.55_0.1_240/0.14)] sm:p-6">
         <div className="flex flex-wrap items-start gap-3 border-b border-primary/15 pb-4">
           <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-primary text-primary-foreground shadow-sm">
             <Gavel className="size-5" />
@@ -229,7 +229,7 @@ function SharedTurn({ turn }: { turn: ApiSharedChat["turns"][number] }) {
         </div>
         <div className="mt-5">
           <div ref={verdictContentRef} data-verdict-copy-root="">
-            <MessageContent>{turn.verdict.text}</MessageContent>
+            <MessageContent stickyHeadings>{turn.verdict.text}</MessageContent>
           </div>
         </div>
       </div>
