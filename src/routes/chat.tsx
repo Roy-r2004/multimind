@@ -1437,8 +1437,9 @@ export function ChatPage() {
         )}
 
         {/* Thread */}
-        <div ref={threadRef} className="flex-1 overflow-y-auto px-4 pt-6 pb-16 md:px-6 xl:px-8">
-          <div className="mx-auto max-w-6xl space-y-10">
+        <div ref={threadRef} className="flex-1 overflow-y-auto px-4 pb-16 md:px-6 xl:px-8">
+          {/* Top padding sits here, not on the scroller: sticky titles stop below a scroller's padding. */}
+          <div className="mx-auto max-w-6xl space-y-10 pt-6">
             {!isAuthenticated && (
               <GlassCard glow className="p-10 text-center animate-fade-up">
                 <Sparkles className="mx-auto size-8 text-primary" />
@@ -2313,7 +2314,7 @@ function AiTurn({
               data-single-ai-answer={showSingleAiActions ? "true" : undefined}
               style={{ borderLeftColor: m.color } satisfies CSSProperties}
               className={cn(
-                "elevate-card relative w-full min-w-0 overflow-hidden border-l-[3px] p-4 sm:p-5",
+                "elevate-card relative w-full min-w-0 overflow-clip border-l-[3px] p-4 sm:p-5",
                 index > 0 && `elevate-card-delay-${Math.min(index, 4)}`,
                 isTopPick && "ring-1 ring-primary/35",
                 showSingleAiActions &&
@@ -2421,11 +2422,11 @@ function AiTurn({
                           />
                         ) : null}
                         <div ref={answerCopyRef} data-verdict-copy-root="">
-                          <MessageContent>{a?.text ?? ""}</MessageContent>
+                          <MessageContent stickyHeadings>{a?.text ?? ""}</MessageContent>
                         </div>
                       </>
                     ) : (
-                      <MessageContent>{a?.text ?? ""}</MessageContent>
+                      <MessageContent stickyHeadings>{a?.text ?? ""}</MessageContent>
                     )}
                   </ExpandableAnswer>
                 )}
@@ -2461,7 +2462,7 @@ function AiTurn({
     >
       <GlassCard
         glow
-        className="border-2 border-primary/30 bg-primary/[0.04] p-5 shadow-[0_1px_0_oklch(1_0_0/0.9)_inset,0_16px_44px_oklch(0.55_0.1_240/0.14)] sm:p-6"
+        className="answer-surface-verdict overflow-clip border-2 border-primary/30 bg-(--answer-surface) p-5 shadow-[0_1px_0_oklch(1_0_0/0.9)_inset,0_16px_44px_oklch(0.55_0.1_240/0.14)] sm:p-6"
       >
         <div className="flex flex-wrap items-start gap-3 border-b border-primary/15 pb-4">
           <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-primary text-primary-foreground shadow-sm">
@@ -2571,7 +2572,7 @@ function AiTurn({
         <div className="mt-5 space-y-3">
           <VerdictSelectionPin root={verdictContentRef} onPin={(payload) => onPinSelection(turn.verdict!.id, payload)} />
           <div ref={verdictContentRef} data-verdict-copy-root="">
-            <MessageContent variant="verdict">{turn.verdict.text}</MessageContent>
+            <MessageContent variant="verdict" stickyHeadings>{turn.verdict.text}</MessageContent>
           </div>
           {turn.verdict.reason && (
             <MessageContent

@@ -19,8 +19,8 @@ test("Verdict opts into stronger long-form hierarchy while Council keeps the def
   assert.match(messageContentSrc, /text-base font-semibold[^\n]+sm:text-lg/);
   assert.match(messageContentSrc, /: "mb-2 mt-4 font-semibold"/);
 
-  assert.match(chatSrc, /<MessageContent variant="verdict">\{turn\.verdict\.text\}/);
-  assert.match(chatSrc, /<MessageContent>\{a\?\.text \?\? ""\}<\/MessageContent>/);
+  assert.match(chatSrc, /<MessageContent variant="verdict" stickyHeadings>\{turn\.verdict\.text\}/);
+  assert.match(chatSrc, /<MessageContent stickyHeadings>\{a\?\.text \?\? ""\}<\/MessageContent>/);
 });
 
 test("MessageContent is memoized so unchanged markdown does not reparse", () => {
@@ -28,7 +28,7 @@ test("MessageContent is memoized so unchanged markdown does not reparse", () => 
 });
 
 test("shared tables scroll, resist crushing, and keep long cell content safe", () => {
-  assert.match(messageContentSrc, /overflow-x-auto rounded-lg border/);
+  assert.match(messageContentSrc, /overflow-auto rounded-lg border/);
   assert.match(messageContentSrc, /min-w-\[36rem\] table-auto/);
   assert.match(messageContentSrc, /\[overflow-wrap:break-word\]/);
   assert.match(messageContentSrc, /\[&_a\]:break-all/);

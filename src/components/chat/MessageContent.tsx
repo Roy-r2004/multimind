@@ -5,6 +5,7 @@ import remarkBreaks from "remark-breaks";
 import remarkGfm from "remark-gfm";
 import { toast } from "sonner";
 import { presentAnswerMarkdown } from "@/lib/answerMarkdown";
+import { groupAnswerSections } from "@/lib/answerSections";
 import { copyRichContent } from "@/lib/richClipboard";
 import { cn } from "@/lib/utils";
 import { verdictTablePlainText } from "@/lib/verdictTableCopy";
@@ -21,7 +22,26 @@ type MessageContentProps = {
   compact?: boolean;
   /** Softer color for secondary text (e.g. verdict reasoning) */
   muted?: boolean;
+  /**
+   * Keep the current section's title visible while its text scrolls. No ancestor between
+   * this and the page's scroller may use overflow-hidden (use overflow-clip instead).
+   */
+  stickyHeadings?: boolean;
 };
+
+/**
+ * Tables scroll in their own box so the header row can stay pinned above long bodies. 22rem is
+ * the chat header, composer and pinned title (32rem on phones), so a whole box still fits.
+ */
+const TABLE_SCROLLER =
+  "isolate max-h-[max(12rem,min(60dvh,100dvh-22rem))] max-sm:max-h-[max(12rem,100dvh-32rem)] min-w-0 max-w-full overflow-auto rounded-lg border border-border bg-card outline-none focus-visible:ring-2 focus-visible:ring-ring/40";
+const TABLE =
+  "w-full min-w-[36rem] table-auto border-separate border-spacing-0 text-left [&_tbody_tr:nth-child(even)]:bg-muted/30 [&_tbody_tr:last-child>td]:border-b-0";
+
+const SECTION_SPACING = {
+  default: { h1: "mt-4", h2: "mt-3", h3: "mt-3", h4: "mt-2" },
+  verdict: { h1: "mt-7", h2: "mt-6", h3: "mt-5", h4: "mt-4" },
+} as const;
 
 function buildComponents(compact: boolean, variant: "default" | "verdict" = "default"): Components {
   const isVerdict = variant === "verdict";
@@ -178,23 +198,31 @@ function buildComponents(compact: boolean, variant: "default" | "verdict" = "def
         {children}
       </pre>
     ),
+    // Sections from groupAnswerSections: the heading is now a first child (so has no top
+    // margin of its own) and the section carries that spacing instead.
+    div: ({ children, node, ...props }) => {
+      const level = node?.properties?.dataAnswerSection;
+      if (!level) return <div {...props}>{children}</div>;
+      const spacing = SECTION_SPACING[variant];
+      return (
+        <div className={cn("answer-section first:mt-0", spacing[level as keyof typeof spacing])}>
+          {children}
+        </div>
+      );
+    },
     table: ({ children }) => (
       <div
-        className={cn(
-          isVerdict ? "mb-5 mt-1" : "mb-3",
-          "min-w-0 max-w-full overflow-x-auto rounded-lg border border-border last:mb-0",
-        )}
+        role="region"
+        aria-label="Table"
+        tabIndex={0}
+        className={cn(isVerdict ? "mb-5 mt-1" : "mb-3", TABLE_SCROLLER, "last:mb-0")}
       >
-        <table
-          className={cn("w-full min-w-[36rem] table-auto border-collapse text-left", codeSize)}
-        >
-          {children}
-        </table>
+        <table className={cn(TABLE, codeSize)}>{children}</table>
       </div>
     ),
-    thead: ({ children }) => <thead className="bg-muted/50">{children}</thead>,
+    thead: ({ children }) => <thead>{children}</thead>,
     th: ({ children }) => (
-      <th className="break-words border-b border-border px-3 py-2 font-medium whitespace-normal text-foreground [overflow-wrap:break-word] [&_a]:break-all [&_code]:break-all">
+      <th className="sticky top-0 z-10 break-words border-b border-border bg-muted px-3 py-2 font-semibold whitespace-normal text-foreground [overflow-wrap:break-word] [&_a]:break-all [&_code]:break-all">
         {children}
       </th>
     ),
@@ -256,11 +284,8 @@ function createVerdictComponents(sourceMarkdown: string): Components {
             {copied ? "Copied" : "Copy"}
           </button>
         </div>
-        <div className="min-w-0 max-w-full overflow-x-auto rounded-lg border border-border">
-          <table
-            ref={tableRef}
-            className="w-full min-w-[36rem] table-auto border-collapse text-left text-[0.8125rem]"
-          >
+        <div role="region" aria-label="Table" tabIndex={0} className={TABLE_SCROLLER}>
+          <table ref={tableRef} className={cn(TABLE, "text-[0.8125rem]")}>
             {children}
           </table>
         </div>
@@ -273,6 +298,9 @@ function createVerdictComponents(sourceMarkdown: string): Components {
     table: VerdictMarkdownTable,
   };
 }
+
+const REHYPE_PLUGINS = [preserveOrderedListValues];
+const REHYPE_PLUGINS_WITH_SECTIONS = [preserveOrderedListValues, groupAnswerSections];
 
 function normalizeMessageText(text: string): string {
   const cleaned = text
@@ -290,6 +318,7 @@ function MessageContentInner({
   showTableCopy = true,
   compact = false,
   muted = false,
+  stickyHeadings = false,
 }: MessageContentProps) {
   const text = normalizeMessageText(children ?? "").trim();
   const components = useMemo(() => {
@@ -309,7 +338,11 @@ function MessageContentInner({
         className,
       )}
     >
-      <ReactMarkdown remarkPlugins={[remarkGfm, remarkBreaks]} rehypePlugins={[preserveOrderedListValues]} components={components}>
+      <ReactMarkdown
+        remarkPlugins={[remarkGfm, remarkBreaks]}
+        rehypePlugins={stickyHeadings ? REHYPE_PLUGINS_WITH_SECTIONS : REHYPE_PLUGINS}
+        components={components}
+      >
         {text}
       </ReactMarkdown>
     </div>

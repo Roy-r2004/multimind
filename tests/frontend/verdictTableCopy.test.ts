@@ -120,7 +120,7 @@ test("Verdict Markdown tables get a per-instance Copy control; other variants do
     /data-verdict-table-copy-control/,
   );
   assert.doesNotMatch(sharedSrc, /variant="verdict"/);
-  assert.match(chatSrc, /<MessageContent variant="verdict">\{turn\.verdict\.text\}/);
+  assert.match(chatSrc, /<MessageContent variant="verdict" stickyHeadings>\{turn\.verdict\.text\}/);
 });
 
 test("zero / one / two tables imply that many independent Copy controls", () => {

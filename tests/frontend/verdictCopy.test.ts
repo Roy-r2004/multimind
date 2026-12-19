@@ -179,7 +179,7 @@ test("Verdict Copy captures only primary MessageContent HTML without table-copy 
   );
   assert.match(
     chatSrc,
-    /<div ref=\{verdictContentRef\} data-verdict-copy-root="">\s*<MessageContent variant="verdict">\{turn\.verdict\.text\}<\/MessageContent>\s*<\/div>/,
+    /<div ref=\{verdictContentRef\} data-verdict-copy-root="">\s*<MessageContent variant="verdict" stickyHeadings>\{turn\.verdict\.text\}<\/MessageContent>\s*<\/div>/,
   );
   assert.match(chatSrc, /\{turn\.verdict\.reason && \(/);
   const contentRefStart = chatSrc.indexOf("<div ref={verdictContentRef}");

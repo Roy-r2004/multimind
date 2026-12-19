@@ -102,21 +102,25 @@ export function locateSelectionRange(
 }
 
 export function scrollToSelectionRange(range: Range, thread: HTMLElement | null): void {
-  // A pinned table/code fragment may also be inside a horizontal scroller.
+  // A pinned table/code fragment may also be inside its own scroller, in either direction.
   for (
     let parent = range.startContainer.parentElement;
     parent && parent !== thread;
     parent = parent.parentElement
   ) {
-    if (
-      parent.scrollWidth <= parent.clientWidth ||
-      !/(auto|scroll)/.test(getComputedStyle(parent).overflowX)
-    )
-      continue;
+    const { overflowX, overflowY } = getComputedStyle(parent);
     const fragment = range.getClientRects()[0] ?? range.getBoundingClientRect();
     const bounds = parent.getBoundingClientRect();
-    if (fragment.left < bounds.left || fragment.right > bounds.right) {
+    if (
+      parent.scrollWidth > parent.clientWidth &&
+      /(auto|scroll)/.test(overflowX) &&
+      (fragment.left < bounds.left || fragment.right > bounds.right)
+    ) {
       parent.scrollLeft += fragment.left - bounds.left;
+    }
+    // A third of the way down, so a pinned table header never covers the fragment.
+    if (parent.scrollHeight > parent.clientHeight && /(auto|scroll)/.test(overflowY)) {
+      parent.scrollTop += fragment.top - bounds.top - parent.clientHeight / 3;
     }
   }
   const rect = range.getClientRects()[0] ?? range.getBoundingClientRect();
