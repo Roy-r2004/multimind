@@ -49,7 +49,13 @@ type RecoveryConfirmKind = "keep_drop" | "eligibility" | null;
  * so a genuinely unauthorized viewer (unauthenticated, or a member of a
  * different organization — both still rejected server-side) never sees it.
  */
-export function MapsAdminRecoveryCard({ runId }: { runId: string }) {
+export function MapsAdminRecoveryCard({
+  runId,
+  onRecoveryStarted,
+}: {
+  runId: string;
+  onRecoveryStarted?: () => void;
+}) {
   const { authHeaders } = useAuth();
   const [keepDropProjection, setKeepDropProjection] = useState<MapsKeepDropRetryProjection | null>(
     null,
@@ -99,6 +105,7 @@ export function MapsAdminRecoveryCard({ runId }: { runId: string }) {
     setActionBusy(key);
     try {
       await fn();
+      onRecoveryStarted?.();
       await loadProjections();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Action failed");
@@ -146,8 +153,8 @@ export function MapsAdminRecoveryCard({ runId }: { runId: string }) {
             </p>
             {keepDropProjection && (
               <p className="mt-1 text-xs text-muted-foreground">
-                Up to {keepDropProjection.max_total_calls_upper_bound} AI calls (upper bound, not
-                an actual cost)
+                Up to {keepDropProjection.max_total_calls_upper_bound} AI calls (upper bound, not an
+                actual cost)
                 {keepDropProjection.keep_drop_already_running &&
                   " · a keep/drop pass is already running"}
               </p>

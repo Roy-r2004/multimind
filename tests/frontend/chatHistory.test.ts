@@ -29,8 +29,24 @@ test("mapApiChat maps every structured pinned verdict", () => {
     ],
   });
   assert.deepEqual(mapped.pinnedVerdicts, [
-    { verdictId: "A", turnId: "TA" },
-    { verdictId: "B", turnId: "TB" },
+    {
+      id: undefined,
+      pinType: "verdict",
+      selectedText: undefined,
+      selectedHtml: undefined,
+      selectionLocator: undefined,
+      verdictId: "A",
+      turnId: "TA",
+    },
+    {
+      id: undefined,
+      pinType: "verdict",
+      selectedText: undefined,
+      selectedHtml: undefined,
+      selectionLocator: undefined,
+      verdictId: "B",
+      turnId: "TB",
+    },
   ]);
 });
 

@@ -24,7 +24,7 @@ from uuid import uuid4
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import and_, delete, func, not_, or_, select
+from sqlalchemy import and_, case, delete, func, not_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import get_settings
@@ -58,6 +58,11 @@ from app.schemas.api import (
     MapsPlaceUpdate,
     PaginatedMeta,
 )
+from app.services.scraping import (
+    gosom_health_monitor,
+    maps_geo_boundaries,
+    maps_geo_planner_service,
+)
 from app.services.scraping.countries import resolve_country
 from app.services.scraping.facility_website_enrichment_service import (
     OfficialWebsiteCandidate,
@@ -69,11 +74,6 @@ from app.services.scraping.facility_website_enrichment_service import (
     build_official_website_query,
     select_official_website,
     website_needs_enrichment,
-)
-from app.services.scraping.maps_manual_overrides import (
-    EDITABLE_EXPORT_FIELDS,
-    add_override_fields,
-    set_unless_overridden,
 )
 from app.services.scraping.maps_cell_runner import (
     DEFAULT_RETRY_BASE_SECONDS,
@@ -95,7 +95,6 @@ from app.services.scraping.maps_circuit_breaker import (
     CircuitBreakerConfig,
     CircuitBreakerOpenError,
     CircuitState,
-    LLMBudgetExhaustedError,
     LLMCallBudget,
 )
 from app.services.scraping.maps_country_profile_service import maps_country_profile_service
@@ -109,23 +108,22 @@ from app.services.scraping.maps_enrichment_progress import (
     enrichment_status_from_run,
 )
 from app.services.scraping.maps_external_discovery import maps_external_discovery_coordinator
-from app.services.scraping import maps_geo_boundaries, maps_geo_planner_service
 from app.services.scraping.maps_geo_regions import resolve_geo_anchor, resolve_geo_anchor_detailed
-from app.services.scraping.maps_observability import (
-    log_budget_exceeded,
-    log_cell_processing,
-    log_circuit_breaker_event,
-    log_llm_call,
-    log_stage_end,
-    log_stage_start,
-    timed_operation,
-)
 from app.services.scraping.maps_grid_planner import (
     MapsGridCell,
     MapsGridPlanningError,
     maps_grid_planner,
 )
-from app.services.scraping import gosom_health_monitor
+from app.services.scraping.maps_manual_overrides import (
+    EDITABLE_EXPORT_FIELDS,
+    add_override_fields,
+    set_unless_overridden,
+)
+from app.services.scraping.maps_observability import (
+    log_budget_exceeded,
+    log_circuit_breaker_event,
+    log_llm_call,
+)
 from app.services.scraping.maps_places_client import (
     DISCOVERY_PROVIDERS,
     PlacesProviderError,
@@ -193,7 +191,9 @@ CSV_EXPORT_HEADERS = (
 # Google returns an Open Location Code ("QW2G+35C") in formatted_address when a
 # place has no street address at all — the signature of an unverified
 # user-submitted pin rather than a real listing.
-PLUS_CODE_RE = re.compile(r"^[23456789CFGHJMPQRVWX]{4,6}\+[23456789CFGHJMPQRVWX]{2,3}$", re.I)
+PLUS_CODE_RE = re.compile(
+    r"^[23456789CFGHJMPQRVWX]{4,6}\+[23456789CFGHJMPQRVWX]{2,3}$", re.IGNORECASE
+)
 
 # Bare category words that carry no facility identity. A name made up only of
 # these (plus articles/prepositions) identifies nothing and cannot be exported.
@@ -341,7 +341,7 @@ class MapsCensusService:
             url = await client.search_landscape(search_query)
             if not url and state_name:
                 url = await client.search_landscape(f"{country_name} landscape")
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.warning("maps_census_hero_image_failed run_id=%s", run_id, exc_info=True)
             return
         if not url:
@@ -356,25 +356,32 @@ class MapsCensusService:
 
     async def list_runs(self, db: AsyncSession, auth: AuthContext) -> list[MapsCensusRunSummary]:
         rows = (
-            await db.execute(
-                select(MapsCensusRun)
-                .where(MapsCensusRun.organization_id == auth.org_id)
-                .order_by(MapsCensusRun.created_at.desc())
+            (
+                await db.execute(
+                    select(MapsCensusRun)
+                    .where(MapsCensusRun.organization_id == auth.org_id)
+                    .order_by(MapsCensusRun.created_at.desc())
+                )
             )
-        ).scalars().all()
+            .scalars()
+            .all()
+        )
         # One grouped query for every run's accepted-facility count rather
         # than one query per run (N+1) — same authoritative predicate the
         # Phase 2 tab and Excel export use.
         counts_by_run: dict[str, int] = {}
+        beds_by_run: dict[str, int] = {}
         awaiting_enrichment_by_run: dict[str, int] = {}
         if rows:
             run_ids = [run.id for run in rows]
             count_rows = await db.execute(
-                select(MapsPlace.run_id, func.count())
+                select(MapsPlace.run_id, func.count(), _total_beds_expression())
                 .where(MapsPlace.run_id.in_(run_ids), _accepted_facility_filter())
                 .group_by(MapsPlace.run_id)
             )
-            counts_by_run = {run_id: int(count) for run_id, count in count_rows.all()}
+            for run_id, count, total_beds in count_rows.all():
+                counts_by_run[run_id] = int(count)
+                beds_by_run[run_id] = int(total_beds)
             # Same N+1-avoidance pattern for _phase2_status's
             # "awaiting_enrichment" check — one grouped query for every run
             # rather than count_keeps_awaiting_enrichment called once per row.
@@ -399,6 +406,7 @@ class MapsCensusService:
             _run_summary(
                 run,
                 accepted_facilities_count=counts_by_run.get(run.id, 0),
+                total_beds=beds_by_run.get(run.id, 0),
                 keeps_awaiting_enrichment=awaiting_enrichment_by_run.get(run.id, 0),
             )
             for run in rows
@@ -410,20 +418,20 @@ class MapsCensusService:
         run = await db.get(MapsCensusRun, run_id)
         if run is None or run.organization_id != auth.org_id:
             raise NotFoundError("Maps census run", run_id)
-        accepted_count = int(
-            await db.scalar(
-                select(func.count())
+        accepted_count, total_beds = (
+            await db.execute(
+                select(func.count(), _total_beds_expression())
                 .select_from(MapsPlace)
                 .where(MapsPlace.run_id == run_id, _accepted_facility_filter())
             )
-            or 0
-        )
+        ).one()
         from app.services.scraping.maps_keep_drop_service import count_keeps_awaiting_enrichment
 
         keeps_awaiting_enrichment = await count_keeps_awaiting_enrichment(db, run_id=run_id)
         summary = _run_summary(
             run,
             accepted_facilities_count=accepted_count,
+            total_beds=int(total_beds),
             keeps_awaiting_enrichment=keeps_awaiting_enrichment,
         )
         breakdown = await compute_phase2_breakdown(db, run_id=run_id)
@@ -442,36 +450,44 @@ class MapsCensusService:
         # Compute live counts from database
         places_found = (
             await db.execute(
-                select(func.count()).where(
+                select(func.count())
+                .where(
                     MapsPlace.run_id == run_id,
-                ).select_from(MapsPlace)
+                )
+                .select_from(MapsPlace)
             )
         ).scalar_one() or 0
 
         places_relevant = (
             await db.execute(
-                select(func.count()).where(
+                select(func.count())
+                .where(
                     MapsPlace.run_id == run_id,
                     MapsPlace.is_relevant.is_(True),
-                ).select_from(MapsPlace)
+                )
+                .select_from(MapsPlace)
             )
         ).scalar_one() or 0
 
         places_classified = (
             await db.execute(
-                select(func.count()).where(
+                select(func.count())
+                .where(
                     MapsPlace.run_id == run_id,
                     MapsPlace.lifecycle_status.isnot(None),
-                ).select_from(MapsPlace)
+                )
+                .select_from(MapsPlace)
             )
         ).scalar_one() or 0
 
         places_enriched = (
             await db.execute(
-                select(func.count()).where(
+                select(func.count())
+                .where(
                     MapsPlace.run_id == run_id,
                     MapsPlace.enrichment_status == MapsPlaceEnrichmentStatus.COMPLETED.value,
-                ).select_from(MapsPlace)
+                )
+                .select_from(MapsPlace)
             )
         ).scalar_one() or 0
 
@@ -561,8 +577,10 @@ class MapsCensusService:
 
         total = await db.scalar(count_query)
         rows = (
-            await db.execute(query.order_by(MapsPlace.canonical_name).limit(limit).offset(offset))
-        ).scalars().all()
+            (await db.execute(query.order_by(MapsPlace.canonical_name).limit(limit).offset(offset)))
+            .scalars()
+            .all()
+        )
         return MapsPlaceListResponse(
             items=[_place_item(place) for place in rows],
             meta=PaginatedMeta(total=int(total or 0), limit=limit, offset=offset),
@@ -593,7 +611,8 @@ class MapsCensusService:
             place_id,
             MapsPlaceReviewRequest(
                 action="mark_excluded",
-                reason=(reason or "Removed during Phase 1 review").strip() or "Removed during Phase 1 review",
+                reason=(reason or "Removed during Phase 1 review").strip()
+                or "Removed during Phase 1 review",
             ),
         )
         return detail
@@ -688,13 +707,17 @@ class MapsCensusService:
         await db.flush()
 
         relevant = (
-            await db.execute(
-                select(MapsPlace).where(
-                    MapsPlace.run_id == run_id,
-                    MapsPlace.is_relevant.is_(True),
+            (
+                await db.execute(
+                    select(MapsPlace).where(
+                        MapsPlace.run_id == run_id,
+                        MapsPlace.is_relevant.is_(True),
+                    )
                 )
             )
-        ).scalars().all()
+            .scalars()
+            .all()
+        )
         run.places_classified_relevant = len(relevant)
         run.places_with_website = sum(
             1 for row in relevant if (row.official_website or row.raw_website or "").strip()
@@ -726,12 +749,20 @@ class MapsCensusService:
         if run is None or run.organization_id != auth.org_id:
             raise NotFoundError("Maps census run", run_id)
         rows = (
-            await db.execute(
-                select(MapsCensusCell)
-                .where(MapsCensusCell.run_id == run_id)
-                .order_by(MapsCensusCell.region_name, MapsCensusCell.city_name, MapsCensusCell.query_text)
+            (
+                await db.execute(
+                    select(MapsCensusCell)
+                    .where(MapsCensusCell.run_id == run_id)
+                    .order_by(
+                        MapsCensusCell.region_name,
+                        MapsCensusCell.city_name,
+                        MapsCensusCell.query_text,
+                    )
+                )
             )
-        ).scalars().all()
+            .scalars()
+            .all()
+        )
         return [_cell_item(cell) for cell in rows]
 
     async def export_run_csv(
@@ -751,12 +782,16 @@ class MapsCensusService:
             raise ValidationError("tier must be all, verified, or flagged")
 
         rows = (
-            await db.execute(
-                select(MapsPlace)
-                .where(MapsPlace.run_id == run_id)
-                .order_by(MapsPlace.canonical_name)
+            (
+                await db.execute(
+                    select(MapsPlace)
+                    .where(MapsPlace.run_id == run_id)
+                    .order_by(MapsPlace.canonical_name)
+                )
             )
-        ).scalars().all()
+            .scalars()
+            .all()
+        )
         eligible = [
             place
             for place in rows
@@ -827,7 +862,10 @@ class MapsCensusService:
 
     async def _enqueue_enrichment(self, run_id: str) -> None:
         settings = get_settings()
-        if settings.maps_census_small_batch_enrichment_enabled and settings.maps_census_two_phase_pipeline_enabled:
+        if (
+            settings.maps_census_small_batch_enrichment_enabled
+            and settings.maps_census_two_phase_pipeline_enabled
+        ):
             await self._enqueue_job(
                 "run_maps_enrichment_batch_job",
                 run_id,
@@ -960,12 +998,16 @@ class MapsCensusService:
             summary = {"places_with_website": 0}
             if run is not None:
                 relevant_places = (
-                    await final_db.execute(
-                        select(MapsPlace).where(
-                            MapsPlace.run_id == run_id, MapsPlace.is_relevant.is_(True)
+                    (
+                        await final_db.execute(
+                            select(MapsPlace).where(
+                                MapsPlace.run_id == run_id, MapsPlace.is_relevant.is_(True)
+                            )
                         )
                     )
-                ).scalars().all()
+                    .scalars()
+                    .all()
+                )
                 run.places_classified_relevant = len(relevant_places)
                 run.places_with_website = sum(1 for p in relevant_places if p.official_website)
                 run.status = MapsCensusStatus.COMPLETED
@@ -1006,18 +1048,18 @@ class MapsCensusService:
 
         # === PHASE 0: Initialize safety guards ===
         # Circuit breaker: prevent cascading failures from external APIs
-        openrouter_breaker: CircuitBreaker | None = None
-        google_breaker: CircuitBreaker | None = None
-        sonar_breaker: CircuitBreaker | None = None
+        _openrouter_breaker: CircuitBreaker | None = None
+        _google_breaker: CircuitBreaker | None = None
+        _sonar_breaker: CircuitBreaker | None = None
         gosom_breaker: CircuitBreaker | None = None
         if settings.maps_circuit_breaker_enabled:
             breaker_config = CircuitBreakerConfig(
                 failure_threshold=settings.maps_circuit_breaker_failure_threshold,
                 recovery_timeout_seconds=settings.maps_circuit_breaker_recovery_timeout_seconds,
             )
-            openrouter_breaker = CircuitBreaker("openrouter", breaker_config)
-            google_breaker = CircuitBreaker("google_places", breaker_config)
-            sonar_breaker = CircuitBreaker("sonar", breaker_config)
+            _openrouter_breaker = CircuitBreaker("openrouter", breaker_config)
+            _google_breaker = CircuitBreaker("google_places", breaker_config)
+            _sonar_breaker = CircuitBreaker("sonar", breaker_config)
             if discovery_provider == "gosom":
                 gosom_breaker = CircuitBreaker(
                     "gosom",
@@ -1028,7 +1070,7 @@ class MapsCensusService:
                 )
 
         # LLM call budget per-run (hard ceiling to prevent cost spirals)
-        run_llm_budget = LLMCallBudget(
+        _run_llm_budget = LLMCallBudget(
             run_id=run_id,
             cell_id=None,
             max_calls=settings.maps_run_llm_budget_max_calls,
@@ -1112,7 +1154,11 @@ class MapsCensusService:
                 if undecided == 0 and pending_enrichment == 0:
                     logger.info(
                         f"maps_census_skip_discovery_already_complete run_id={run_id} cells={existing_cells}",
-                        extra={"run_id": run_id, "existing_cells": existing_cells, "event": "skip_complete"},
+                        extra={
+                            "run_id": run_id,
+                            "existing_cells": existing_cells,
+                            "event": "skip_complete",
+                        },
                     )
                     return {"skipped": 1, "cells": existing_cells}
                 logger.info(
@@ -1156,7 +1202,7 @@ class MapsCensusService:
         if existing_country_profile_status != MapsCountryProfileStatus.COMPLETED.value:
             try:
                 await maps_country_profile_service.build_profile_for_run(db, run_id=run_id)
-            except Exception:  # noqa: BLE001
+            except Exception:
                 # Profiling is a best-effort enrichment stage — a bug here must
                 # never take down the whole census. build_profile_for_run
                 # already records its own failures on the run; this is just
@@ -1288,8 +1334,7 @@ class MapsCensusService:
             settings.maps_census_max_cells_per_campaign or settings.maps_census_max_cells_per_run
         )
         gosom_full_coverage = (
-            discovery_provider == "gosom"
-            and settings.maps_census_coverage_mode == "full"
+            discovery_provider == "gosom" and settings.maps_census_coverage_mode == "full"
         )
         # 1500 is a ceiling. A lower campaign setting still wins, so a 50-cell
         # run remains possible. Full mode does not raise the seed to that ceiling.
@@ -1317,10 +1362,14 @@ class MapsCensusService:
             # again (that path destroyed terminal campaigns via false failures).
             async with session_factory() as resume_db:
                 existing_rows = (
-                    await resume_db.execute(
-                        select(MapsCensusCell).where(MapsCensusCell.run_id == run_id)
+                    (
+                        await resume_db.execute(
+                            select(MapsCensusCell).where(MapsCensusCell.run_id == run_id)
+                        )
                     )
-                ).scalars().all()
+                    .scalars()
+                    .all()
+                )
                 seen_query_texts = {
                     (cell.query_text or "").strip().casefold()
                     for cell in existing_rows
@@ -1403,7 +1452,9 @@ class MapsCensusService:
                 # hallucinated/out-of-scope area this task forbids. Plain
                 # search terms carry no such risk: they're query
                 # vocabulary, not a claim about geography.
-                existing_regions = sorted({cell.region_name for cell in seed_cells if cell.region_name})
+                existing_regions = sorted(
+                    {cell.region_name for cell in seed_cells if cell.region_name}
+                )
                 extra_terms = ai_suggestion.additional_search_terms[:5]
                 ai_added_cells = [
                     MapsGridCell(region_name=region_name, city_name=None, query_text=term)
@@ -1459,7 +1510,9 @@ class MapsCensusService:
             return summary
 
         classification_model = get_model(settings.maps_census_model)
-        classification_provider = get_provider_registry().get_provider(classification_model.provider)
+        classification_provider = get_provider_registry().get_provider(
+            classification_model.provider
+        )
         tracker = MapsQuotaTracker()
         set_active_tracker(tracker)
         campaign_budget = {"used": campaign_cells_used, "max": max_cells_per_campaign}
@@ -1511,18 +1564,19 @@ class MapsCensusService:
             # is the existing, already-bounded (10-minute cadence) path
             # back to a fresh attempt once conditions allow — never a
             # tight loop within this call.
-            if gosom_breaker is not None and gosom_breaker.state == CircuitState.OPEN:
-                if not gosom_breaker._should_attempt_recovery():
-                    logger.error(
-                        "maps_census_campaign_stopped_gosom_breaker_open run_id=%s "
-                        "failures=%s recovery_in_seconds=%s — stopping geography "
-                        "expansion and paid planning calls until Gosom recovers",
-                        run_id,
-                        gosom_breaker.metrics.failures,
-                        gosom_breaker._seconds_until_recovery(),
-                    )
-                    stopped_reason = "gosom_breaker_open"
-                    break
+            if (gosom_breaker is not None and gosom_breaker.state == CircuitState.OPEN) and (
+                not gosom_breaker._should_attempt_recovery()
+            ):
+                logger.error(
+                    "maps_census_campaign_stopped_gosom_breaker_open run_id=%s "
+                    "failures=%s recovery_in_seconds=%s — stopping geography "
+                    "expansion and paid planning calls until Gosom recovers",
+                    run_id,
+                    gosom_breaker.metrics.failures,
+                    gosom_breaker._seconds_until_recovery(),
+                )
+                stopped_reason = "gosom_breaker_open"
+                break
             if await is_run_cancelled(session_factory, run_id=run_id):
                 stopped_reason = "cancelled"
                 break
@@ -1739,27 +1793,39 @@ class MapsCensusService:
             run = await final_db.get(MapsCensusRun, run_id)
             if run is not None:
                 relevant_places = (
-                    await final_db.execute(
-                        select(MapsPlace).where(
-                            MapsPlace.run_id == run_id, MapsPlace.is_relevant.is_(True)
+                    (
+                        await final_db.execute(
+                            select(MapsPlace).where(
+                                MapsPlace.run_id == run_id, MapsPlace.is_relevant.is_(True)
+                            )
                         )
                     )
-                ).scalars().all()
+                    .scalars()
+                    .all()
+                )
                 run.places_classified_relevant = len(relevant_places)
                 run.places_with_website = sum(1 for p in relevant_places if p.official_website)
 
                 regions = (
-                    await final_db.execute(
-                        select(MapsCensusRegion)
-                        .where(MapsCensusRegion.run_id == run_id)
-                        .order_by(MapsCensusRegion.region_name)
+                    (
+                        await final_db.execute(
+                            select(MapsCensusRegion)
+                            .where(MapsCensusRegion.run_id == run_id)
+                            .order_by(MapsCensusRegion.region_name)
+                        )
                     )
-                ).scalars().all()
+                    .scalars()
+                    .all()
+                )
                 all_cells = (
-                    await final_db.execute(
-                        select(MapsCensusCell).where(MapsCensusCell.run_id == run_id)
+                    (
+                        await final_db.execute(
+                            select(MapsCensusCell).where(MapsCensusCell.run_id == run_id)
+                        )
                     )
-                ).scalars().all()
+                    .scalars()
+                    .all()
+                )
                 # Authoritative counters: derive cells_total/cells_completed
                 # from the actual persisted cell rows rather than trust the
                 # incrementally-maintained run.cells_total/cells_completed,
@@ -1783,15 +1849,15 @@ class MapsCensusService:
                 raw_results_total = sum(c.raw_results_found or 0 for c in all_cells)
                 unique_results_total = sum(c.unique_results_found or 0 for c in all_cells)
                 duplicates_total = sum(c.duplicates_found or 0 for c in all_cells)
-                duplicate_rate = (
-                    duplicates_total / raw_results_total if raw_results_total else 0.0
-                )
+                duplicate_rate = duplicates_total / raw_results_total if raw_results_total else 0.0
                 external_candidates = []
                 if get_settings().maps_census_external_discovery_enabled:
-                    external_candidates = await maps_external_discovery_coordinator.discover_from_profile(
-                        country_code=run.country_code,
-                        country_name=run.country_name,
-                        profile=country_profile if isinstance(country_profile, dict) else None,
+                    external_candidates = (
+                        await maps_external_discovery_coordinator.discover_from_profile(
+                            country_code=run.country_code,
+                            country_name=run.country_name,
+                            profile=country_profile if isinstance(country_profile, dict) else None,
+                        )
                     )
 
                 run.funnel_metrics = {
@@ -1980,8 +2046,14 @@ class MapsCensusService:
         names = {name.strip().casefold() for name in region_names}
         async with session_factory() as db:
             regions = (
-                await db.execute(select(MapsCensusRegion).where(MapsCensusRegion.run_id == run_id))
-            ).scalars().all()
+                (
+                    await db.execute(
+                        select(MapsCensusRegion).where(MapsCensusRegion.run_id == run_id)
+                    )
+                )
+                .scalars()
+                .all()
+            )
             for region in regions:
                 if region.region_name.strip().casefold() in names:
                     region.saturation_status = MapsRegionSaturationStatus.CAPPED.value
@@ -2003,23 +2075,33 @@ class MapsCensusService:
         """
         async with session_factory() as db:
             regions = (
-                await db.execute(select(MapsCensusRegion).where(MapsCensusRegion.run_id == run_id))
-            ).scalars().all()
+                (
+                    await db.execute(
+                        select(MapsCensusRegion).where(MapsCensusRegion.run_id == run_id)
+                    )
+                )
+                .scalars()
+                .all()
+            )
             all_terminal = True
             expanding_names: list[str] = []
             for region in regions:
                 cell_rows = (
-                    await db.execute(
-                        select(MapsCensusCell)
-                        .where(
-                            MapsCensusCell.region_id == region.id,
-                            MapsCensusCell.status.in_(
-                                [MapsCensusCellStatus.COMPLETED, MapsCensusCellStatus.FAILED]
-                            ),
+                    (
+                        await db.execute(
+                            select(MapsCensusCell)
+                            .where(
+                                MapsCensusCell.region_id == region.id,
+                                MapsCensusCell.status.in_(
+                                    [MapsCensusCellStatus.COMPLETED, MapsCensusCellStatus.FAILED]
+                                ),
+                            )
+                            .order_by(MapsCensusCell.completed_at)
                         )
-                        .order_by(MapsCensusCell.completed_at)
                     )
-                ).scalars().all()
+                    .scalars()
+                    .all()
+                )
                 metrics = compute_window_metrics(
                     [
                         CellWindowResult(
@@ -2095,6 +2177,7 @@ class MapsCensusService:
 
         polygon_filter = None
         if geo_polygon_record is not None:
+
             def polygon_filter(bbox: dict[str, Any]) -> bool:
                 try:
                     return maps_geo_boundaries.bbox_intersects_polygon(geo_polygon_record, bbox)
@@ -2106,7 +2189,9 @@ class MapsCensusService:
         max_depth = max(0, int(settings.maps_census_max_subdivision_depth))
         max_cell_attempts = max(1, int(settings.maps_census_cell_max_attempts))
         max_cell_timeout_attempts = max(1, int(settings.maps_census_cell_timeout_max_attempts))
-        timeout_retry_base_seconds = max(1, int(settings.maps_census_cell_timeout_retry_base_seconds))
+        timeout_retry_base_seconds = max(
+            1, int(settings.maps_census_cell_timeout_retry_base_seconds)
+        )
 
         while queue:
             cell_id = queue.popleft()
@@ -2116,27 +2201,28 @@ class MapsCensusService:
             if await is_campaign_paused(session_factory, run_id=run_id):
                 break
 
-            if gosom_breaker is not None and gosom_breaker.state == CircuitState.OPEN:
-                if not gosom_breaker._should_attempt_recovery():
-                    # Several consecutive job timeouts already recorded —
-                    # treat that as "gosom's internal dispatcher is not
-                    # making real progress even though its REST API may
-                    # still answer" (see github.com/gosom/google-maps-
-                    # scraper#328) and stop submitting new jobs into an
-                    # already-saturated queue. The cell stays PENDING
-                    # (never claimed) — left for a later run_census
-                    # invocation, once the breaker's recovery window has
-                    # passed, to probe again.
-                    logger.error(
-                        "maps_census_gosom_breaker_open run_id=%s failures=%s "
-                        "recovery_in_seconds=%s — pausing new Gosom submissions; "
-                        "if this persists across multiple campaign resumes, the "
-                        "gosom service likely needs an operator restart",
-                        run_id,
-                        gosom_breaker.metrics.failures,
-                        gosom_breaker._seconds_until_recovery(),
-                    )
-                    break
+            if (gosom_breaker is not None and gosom_breaker.state == CircuitState.OPEN) and (
+                not gosom_breaker._should_attempt_recovery()
+            ):
+                # Several consecutive job timeouts already recorded —
+                # treat that as "gosom's internal dispatcher is not
+                # making real progress even though its REST API may
+                # still answer" (see github.com/gosom/google-maps-
+                # scraper#328) and stop submitting new jobs into an
+                # already-saturated queue. The cell stays PENDING
+                # (never claimed) — left for a later run_census
+                # invocation, once the breaker's recovery window has
+                # passed, to probe again.
+                logger.error(
+                    "maps_census_gosom_breaker_open run_id=%s failures=%s "
+                    "recovery_in_seconds=%s — pausing new Gosom submissions; "
+                    "if this persists across multiple campaign resumes, the "
+                    "gosom service likely needs an operator restart",
+                    run_id,
+                    gosom_breaker.metrics.failures,
+                    gosom_breaker._seconds_until_recovery(),
+                )
+                break
                 # Recovery window elapsed: let exactly one job through as a
                 # health probe (the breaker itself flips to HALF_OPEN on
                 # the next call) rather than resuming full-speed submission
@@ -2144,9 +2230,7 @@ class MapsCensusService:
 
             if (
                 discovery_provider or settings.maps_discovery_provider
-            ) == "gosom" and await gosom_health_monitor.is_restart_in_progress(
-                session_factory
-            ):
+            ) == "gosom" and await gosom_health_monitor.is_restart_in_progress(session_factory):
                 # The host-side supervisor has flagged (and is about to, or
                 # is currently, executing) a `docker ... restart gosom` —
                 # persisted outside this process's in-memory breaker, so it
@@ -2256,7 +2340,10 @@ class MapsCensusService:
 
             heartbeat_budget = {"last": datetime.now(UTC)}
 
-            async def _keep_heartbeat_warm() -> None:
+            async def _keep_heartbeat_warm(
+                heartbeat_budget=heartbeat_budget,
+                cell_id=cell_id,
+            ) -> None:
                 # Throttled: a long Gosom poll loop ticks every few seconds
                 # for up to ~900s — refreshing on every tick would be a lot
                 # of DB writes for no benefit. Once every 30s is plenty to
@@ -2268,7 +2355,12 @@ class MapsCensusService:
                 await heartbeat_cell(session_factory, cell_id=cell_id)
                 await heartbeat_run(session_factory, run_id=run_id)
 
-            async def _call_provider() -> Any:
+            async def _call_provider(
+                query_text=query_text,
+                resume_token=resume_token,
+                viewport_bounds=viewport_bounds,
+                remaining_budget_seconds=remaining_budget_seconds,
+            ) -> Any:
                 # The outer wait_for is the absolute, independent backstop:
                 # no heartbeat, no gosom-side max_time, and no retry-backoff
                 # arithmetic can push a cell's total wall-clock cost past
@@ -2336,8 +2428,7 @@ class MapsCensusService:
                         cell.status = MapsCensusCellStatus.FAILED
                         cell.completed_at = datetime.now(UTC)
                         cell.last_error = (
-                            f"absolute per-cell deadline ({absolute_deadline_seconds}s) "
-                            "exceeded"
+                            f"absolute per-cell deadline ({absolute_deadline_seconds}s) exceeded"
                         )[:2000]
                         cell.claimed_by = None
                     run = await cell_db.get(MapsCensusRun, run_id)
@@ -2365,10 +2456,13 @@ class MapsCensusService:
                 # timeout, only when the remaining time budget ... permit
                 # it." Recomputed fresh (not reused from before the call)
                 # since real time has now elapsed.
-                budget_after_failure = absolute_deadline_seconds - (
-                    datetime.now(UTC).replace(tzinfo=None)
-                    - first_attempted_at.replace(tzinfo=None)
-                ).total_seconds()
+                budget_after_failure = (
+                    absolute_deadline_seconds
+                    - (
+                        datetime.now(UTC).replace(tzinfo=None)
+                        - first_attempted_at.replace(tzinfo=None)
+                    ).total_seconds()
+                )
                 is_timeout = isinstance(exc, PlacesTimeoutError)
                 if is_timeout and gosom_breaker is not None:
                     # Persisted counter, independent of the in-memory
@@ -2601,7 +2695,9 @@ class MapsCensusService:
                         cell.new_plausible_places = new_plausible
                         cell.completed_at = datetime.now(UTC)
                         cell.status = (
-                            MapsCensusCellStatus.CAPPED if capped else MapsCensusCellStatus.COMPLETED
+                            MapsCensusCellStatus.CAPPED
+                            if capped
+                            else MapsCensusCellStatus.COMPLETED
                         )
                     if run is not None:
                         run.cells_completed += 1
@@ -2622,7 +2718,7 @@ class MapsCensusService:
 
                 if child_ids:
                     queue.extend(child_ids)
-            except Exception as exc:  # noqa: BLE001 - one bad cell must not kill a campaign
+            except Exception as exc:
                 logger.exception(
                     "maps_census_cell_processing_failed run_id=%s cell_id=%s",
                     run_id,
@@ -2684,8 +2780,10 @@ class MapsCensusService:
             batch_ids = place_ids[offset : offset + batch_size]
             async with session_factory() as batch_db:
                 batch = (
-                    await batch_db.execute(select(MapsPlace).where(MapsPlace.id.in_(batch_ids)))
-                ).scalars().all()
+                    (await batch_db.execute(select(MapsPlace).where(MapsPlace.id.in_(batch_ids))))
+                    .scalars()
+                    .all()
+                )
                 payloads = [
                     {
                         "place_id": place.id,
@@ -2708,8 +2806,10 @@ class MapsCensusService:
 
             async with session_factory() as write_db:
                 writable = (
-                    await write_db.execute(select(MapsPlace).where(MapsPlace.id.in_(batch_ids)))
-                ).scalars().all()
+                    (await write_db.execute(select(MapsPlace).where(MapsPlace.id.in_(batch_ids))))
+                    .scalars()
+                    .all()
+                )
                 by_id = {place.id: place for place in writable}
                 for decision in decisions:
                     place = by_id.get(decision.place_id)
@@ -2726,7 +2826,10 @@ class MapsCensusService:
                     )
                     if place.is_relevant:
                         counts["plausible_total"] += 1
-                        if lifecycle_status == MapsLifecycleStatus.CONFIRMED_INDIVIDUAL_PRACTITIONER:
+                        if (
+                            lifecycle_status
+                            == MapsLifecycleStatus.CONFIRMED_INDIVIDUAL_PRACTITIONER
+                        ):
                             counts["individual"] += 1
                         elif lifecycle_status == MapsLifecycleStatus.NEEDS_REVIEW:
                             counts["review"] += 1
@@ -2760,7 +2863,10 @@ class MapsCensusService:
         async with session_factory() as db:
             for spec in specs:
                 if spec.viewport_bounds:
-                    key: Any = (spec.query_text.strip().casefold(), tuple(sorted(spec.viewport_bounds.items())))
+                    key: Any = (
+                        spec.query_text.strip().casefold(),
+                        tuple(sorted(spec.viewport_bounds.items())),
+                    )
                 else:
                     key = spec.query_text.strip().casefold()
                     if key in seen_query_texts:
@@ -2804,12 +2910,16 @@ class MapsCensusService:
         settings = get_settings()
         async with session_factory() as scan_db:
             pending = (
-                await scan_db.execute(
-                    select(MapsPlace).where(
-                        MapsPlace.run_id == run_id, MapsPlace.is_relevant.is_(None)
+                (
+                    await scan_db.execute(
+                        select(MapsPlace).where(
+                            MapsPlace.run_id == run_id, MapsPlace.is_relevant.is_(None)
+                        )
                     )
                 )
-            ).scalars().all()
+                .scalars()
+                .all()
+            )
             pending_ids = [p.id for p in pending]
             await scan_db.commit()
 
@@ -2828,8 +2938,10 @@ class MapsCensusService:
                 if run is not None:
                     run.heartbeat_at = datetime.now(UTC)
                 batch = (
-                    await batch_db.execute(select(MapsPlace).where(MapsPlace.id.in_(batch_ids)))
-                ).scalars().all()
+                    (await batch_db.execute(select(MapsPlace).where(MapsPlace.id.in_(batch_ids))))
+                    .scalars()
+                    .all()
+                )
                 payloads = [
                     {
                         "place_id": place.id,
@@ -2857,8 +2969,10 @@ class MapsCensusService:
 
             async with session_factory() as write_db:
                 writable = (
-                    await write_db.execute(select(MapsPlace).where(MapsPlace.id.in_(batch_ids)))
-                ).scalars().all()
+                    (await write_db.execute(select(MapsPlace).where(MapsPlace.id.in_(batch_ids))))
+                    .scalars()
+                    .all()
+                )
                 by_id = {place.id: place for place in writable}
                 for decision in decisions:
                     place = by_id.get(decision.place_id)
@@ -2899,18 +3013,22 @@ class MapsCensusService:
         )
 
         # === PHASE 0: Check budget before calling LLM ===
-        if run_llm_budget and run_id:
-            if not run_llm_budget.try_spend(1):
-                log_budget_exceeded(run_id, "run_llm_classification", run_llm_budget.spent, run_llm_budget.max_calls)
-                return [
-                    MapsRelevanceDecision(
-                        place_id=item["place_id"],
-                        is_relevant=False,
-                        reason="budget_exhausted",
-                        confidence=0.0,
-                    )
-                    for item in payloads
-                ]
+        if (run_llm_budget and run_id) and (not run_llm_budget.try_spend(1)):
+            log_budget_exceeded(
+                run_id,
+                "run_llm_classification",
+                run_llm_budget.spent,
+                run_llm_budget.max_calls,
+            )
+            return [
+                MapsRelevanceDecision(
+                    place_id=item["place_id"],
+                    is_relevant=False,
+                    reason="budget_exhausted",
+                    confidence=0.0,
+                )
+                for item in payloads
+            ]
 
         try:
             # === PHASE 0: Wrap LLM call with circuit breaker ===
@@ -3038,9 +3156,7 @@ class MapsCensusService:
         # etc.) first — same pre-filter the optional cascade uses, now also
         # correctly leaving KEEP and REVIEW candidates untouched for the
         # classification pass below (see _keep_drop_gate_passed).
-        await maps_enrichment_cascade_service._finalize_cheap_skips(
-            session_factory, run_id=run_id
-        )
+        await maps_enrichment_cascade_service._finalize_cheap_skips(session_factory, run_id=run_id)
 
         async with session_factory() as relevant_db:
             relevant_total = int(
@@ -3077,10 +3193,8 @@ class MapsCensusService:
                 sonar_stats=SonarFallbackStats(),
                 parse_stats=EnrichmentParseStats(),
             )
-        except Exception as exc:  # noqa: BLE001 — never let this abort run_census
-            logger.exception(
-                "maps_census_eligibility_classification_failed run_id=%s error=%s", run_id, exc
-            )
+        except Exception as exc:
+            logger.exception("maps_census_eligibility_classification_failed run_id=%s", run_id)
             await _set_eligibility_status("failed", eligibility_error=str(exc)[:500])
             return {"classified": 0, "error": str(exc)}
 
@@ -3099,14 +3213,18 @@ class MapsCensusService:
         settings = get_settings()
         async with session_factory() as db:
             places = (
-                await db.execute(
-                    select(MapsPlace).where(
-                        MapsPlace.run_id == run_id,
-                        MapsPlace.is_relevant.is_(True),
-                        MapsPlace.raw_website.is_not(None),
+                (
+                    await db.execute(
+                        select(MapsPlace).where(
+                            MapsPlace.run_id == run_id,
+                            MapsPlace.is_relevant.is_(True),
+                            MapsPlace.raw_website.is_not(None),
+                        )
                     )
                 )
-            ).scalars().all()
+                .scalars()
+                .all()
+            )
             for place in places:
                 if not website_needs_enrichment(place.raw_website):
                     place.official_website = place.raw_website
@@ -3128,15 +3246,19 @@ class MapsCensusService:
         """
         async with session_factory() as db:
             places = (
-                await db.execute(
-                    select(MapsPlace).where(
-                        MapsPlace.run_id == run_id,
-                        MapsPlace.is_relevant.is_(True),
-                        MapsPlace.official_website.is_(None),
-                        MapsPlace.raw_website.is_not(None),
+                (
+                    await db.execute(
+                        select(MapsPlace).where(
+                            MapsPlace.run_id == run_id,
+                            MapsPlace.is_relevant.is_(True),
+                            MapsPlace.official_website.is_(None),
+                            MapsPlace.raw_website.is_not(None),
+                        )
                     )
                 )
-            ).scalars().all()
+                .scalars()
+                .all()
+            )
             applied = 0
             for place in places:
                 if _is_facebook_url(place.raw_website):
@@ -3152,8 +3274,10 @@ class MapsCensusService:
         changed = 0
         async with session_factory() as db:
             places = (
-                await db.execute(select(MapsPlace).where(MapsPlace.run_id == run_id))
-            ).scalars().all()
+                (await db.execute(select(MapsPlace).where(MapsPlace.run_id == run_id)))
+                .scalars()
+                .all()
+            )
             for place in places:
                 if not place.is_relevant:
                     continue
@@ -3165,14 +3289,15 @@ class MapsCensusService:
                     )
                     changed += 1
                     continue
-                if not has_street_address(place.formatted_address):
-                    if place.lifecycle_status != MapsLifecycleStatus.NEEDS_REVIEW.value:
-                        _set_place_lifecycle(
-                            place,
-                            MapsLifecycleStatus.NEEDS_REVIEW,
-                            reason="flagged: no street address (Plus Code only)",
-                        )
-                        changed += 1
+                if (not has_street_address(place.formatted_address)) and (
+                    place.lifecycle_status != MapsLifecycleStatus.NEEDS_REVIEW.value
+                ):
+                    _set_place_lifecycle(
+                        place,
+                        MapsLifecycleStatus.NEEDS_REVIEW,
+                        reason="flagged: no street address (Plus Code only)",
+                    )
+                    changed += 1
             if changed:
                 await db.commit()
         return changed
@@ -3182,8 +3307,10 @@ class MapsCensusService:
         updated = 0
         async with session_factory() as db:
             places = (
-                await db.execute(select(MapsPlace).where(MapsPlace.run_id == run_id))
-            ).scalars().all()
+                (await db.execute(select(MapsPlace).where(MapsPlace.run_id == run_id)))
+                .scalars()
+                .all()
+            )
             for place in places:
                 contact_status = _contact_status_for_place(place)
                 if place.contact_status == contact_status:
@@ -3216,14 +3343,18 @@ class MapsCensusService:
         """
         async with session_factory() as db:
             places = (
-                await db.execute(
-                    select(MapsPlace).where(
-                        MapsPlace.run_id == run_id,
-                        MapsPlace.is_relevant.is_(True),
-                        MapsPlace.official_website.is_not(None),
+                (
+                    await db.execute(
+                        select(MapsPlace).where(
+                            MapsPlace.run_id == run_id,
+                            MapsPlace.is_relevant.is_(True),
+                            MapsPlace.official_website.is_not(None),
+                        )
                     )
                 )
-            ).scalars().all()
+                .scalars()
+                .all()
+            )
             dropped = 0
             for place in places:
                 if website_needs_enrichment(place.official_website) and not _is_facebook_url(
@@ -3247,13 +3378,17 @@ class MapsCensusService:
         """
         async with session_factory() as db:
             places = (
-                await db.execute(
-                    select(MapsPlace).where(
-                        MapsPlace.run_id == run_id,
-                        MapsPlace.is_relevant.is_(True),
+                (
+                    await db.execute(
+                        select(MapsPlace).where(
+                            MapsPlace.run_id == run_id,
+                            MapsPlace.is_relevant.is_(True),
+                        )
                     )
                 )
-            ).scalars().all()
+                .scalars()
+                .all()
+            )
             by_name: dict[str, list[MapsPlace]] = {}
             for place in places:
                 key = (place.canonical_name or "").strip().casefold()
@@ -3305,9 +3440,9 @@ class MapsCensusService:
             country_name = run.country_name
             country_code = run.country_code
             state = dict(run.processing_state or {})
-            cursor: str | None = state.get("website_search_cursor") if state.get(
-                "website_search_paused"
-            ) else None
+            cursor: str | None = (
+                state.get("website_search_cursor") if state.get("website_search_paused") else None
+            )
 
         mode = (settings.maps_census_website_search_mode or "llm").strip().lower()
         batch_size = max(1, settings.maps_census_website_search_batch_size)
@@ -3325,8 +3460,10 @@ class MapsCensusService:
                 if cursor:
                     query = query.where(MapsPlace.id > cursor)
                 pending = (
-                    await scan_db.execute(query.order_by(MapsPlace.id).limit(batch_size))
-                ).scalars().all()
+                    (await scan_db.execute(query.order_by(MapsPlace.id).limit(batch_size)))
+                    .scalars()
+                    .all()
+                )
                 pending_items = [
                     {
                         "id": place.id,
@@ -3424,9 +3561,10 @@ class MapsCensusService:
                     continue
                 async with session_factory() as write_db:
                     place = await write_db.get(MapsPlace, item["id"])
-                    if place is not None and place.official_website is None:
-                        if set_unless_overridden(place, "official_website", url):
-                            place.website_source = "llm_social" if _is_facebook_url(url) else "llm"
+                    if (place is not None and place.official_website is None) and (
+                        set_unless_overridden(place, "official_website", url)
+                    ):
+                        place.website_source = "llm_social" if _is_facebook_url(url) else "llm"
                     await write_db.commit()
 
     async def _find_missing_websites_serper(
@@ -3476,9 +3614,10 @@ class MapsCensusService:
             if selected is not None:
                 async with session_factory() as write_db:
                     place = await write_db.get(MapsPlace, item["id"])
-                    if place is not None and place.official_website is None:
-                        if set_unless_overridden(place, "official_website", selected.url):
-                            place.website_source = "search"
+                    if (place is not None and place.official_website is None) and (
+                        set_unless_overridden(place, "official_website", selected.url)
+                    ):
+                        place.website_source = "search"
                     await write_db.commit()
                 continue
 
@@ -3517,9 +3656,10 @@ class MapsCensusService:
                     continue
                 async with session_factory() as write_db:
                     place = await write_db.get(MapsPlace, item["id"])
-                    if place is not None and place.official_website is None:
-                        if set_unless_overridden(place, "official_website", url):
-                            place.website_source = "search"
+                    if (place is not None and place.official_website is None) and (
+                        set_unless_overridden(place, "official_website", url)
+                    ):
+                        place.website_source = "search"
                     await write_db.commit()
 
     async def _find_websites_llm_batch(
@@ -3758,9 +3898,7 @@ def _geo_boundary_match(
         )
         return "inside_bbox_fallback" if inside else "outside_bbox_fallback"
     try:
-        inside = maps_geo_boundaries.contains_point(
-            geo_polygon_record, lat=latitude, lon=longitude
-        )
+        inside = maps_geo_boundaries.contains_point(geo_polygon_record, lat=latitude, lon=longitude)
     except Exception:  # noqa: BLE001
         return "no_polygon_available"
     return "inside_polygon" if inside else "outside_polygon"
@@ -3807,14 +3945,18 @@ async def recompute_geo_boundary_for_run(
             geo_polygon_record = None
 
         places = (
-            await db.execute(
-                select(MapsPlace).where(
-                    MapsPlace.run_id == run_id,
-                    MapsPlace.latitude.is_not(None),
-                    MapsPlace.longitude.is_not(None),
+            (
+                await db.execute(
+                    select(MapsPlace).where(
+                        MapsPlace.run_id == run_id,
+                        MapsPlace.latitude.is_not(None),
+                        MapsPlace.longitude.is_not(None),
+                    )
                 )
             )
-        ).scalars().all()
+            .scalars()
+            .all()
+        )
 
         changed = 0
         newly_outside = 0
@@ -3855,9 +3997,7 @@ async def recompute_geo_boundary_for_run(
         }
 
 
-def _cap_to_budget(
-    cells: list, *, max_cells_per_campaign: int, already_persisted: int
-) -> list:
+def _cap_to_budget(cells: list, *, max_cells_per_campaign: int, already_persisted: int) -> list:
     """Slice a planner batch down to the campaign's remaining cell budget.
 
     Guards against a planner that ignores the ``max_cells`` hint it was given
@@ -4059,11 +4199,16 @@ def has_contact_channel(place: MapsPlace | Any) -> bool:
     """
     phone = (getattr(place, "international_phone_number", None) or "").strip()
     website = (
-        getattr(place, "official_website", None)
-        or getattr(place, "raw_website", None)
-        or ""
+        getattr(place, "official_website", None) or getattr(place, "raw_website", None) or ""
     ).strip()
     return bool(phone or website)
+
+
+def _total_beds_expression():
+    """Sum recorded, nonnegative integer bed counts within the query's eligible set."""
+    return func.coalesce(
+        func.sum(case((MapsPlace.bed_count >= 0, MapsPlace.bed_count), else_=0)), 0
+    )
 
 
 def _accepted_facility_filter():
@@ -4126,7 +4271,12 @@ async def compute_phase2_breakdown(db: AsyncSession, *, run_id: str) -> dict[str
             await db.scalar(
                 select(func.count())
                 .select_from(MapsPlace)
-                .where(MapsPlace.run_id == run_id, MapsPlace.is_relevant.is_(True), candidate_filter, *extra)
+                .where(
+                    MapsPlace.run_id == run_id,
+                    MapsPlace.is_relevant.is_(True),
+                    candidate_filter,
+                    *extra,
+                )
             )
             or 0
         )
@@ -4211,7 +4361,9 @@ def _export_eligible(place: MapsPlace) -> bool:
 
 
 def _format_addictions(place: MapsPlace) -> str:
-    addictions = [str(item).strip() for item in (place.addictions_treated or []) if str(item).strip()]
+    addictions = [
+        str(item).strip() for item in (place.addictions_treated or []) if str(item).strip()
+    ]
     return ", ".join(addictions) if addictions else EXPORT_ADDICTIONS_PLACEHOLDER
 
 
@@ -4295,7 +4447,7 @@ def _keep_drop_heartbeat_is_stale(state: dict) -> bool:
     if not isinstance(raw, str) or not raw.strip():
         return False
     try:
-        heartbeat = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        heartbeat = datetime.fromisoformat(raw)
     except ValueError:
         return False
     if heartbeat.tzinfo is None:
@@ -4376,11 +4528,13 @@ def _run_summary(
     run: MapsCensusRun,
     *,
     accepted_facilities_count: int = 0,
+    total_beds: int = 0,
     keeps_awaiting_enrichment: int = 0,
 ) -> MapsCensusRunSummary:
     return MapsCensusRunSummary(
         id=run.id,
         accepted_facilities_count=accepted_facilities_count,
+        total_beds=total_beds,
         phase2_status=_phase2_status(run, keeps_awaiting_enrichment=keeps_awaiting_enrichment),
         country_code=run.country_code,
         country_name=run.country_name,
@@ -4441,13 +4595,17 @@ def _place_item(place: MapsPlace) -> MapsPlaceItem:
         residential_accommodation=place.residential_accommodation,
         inpatient_treatment=place.inpatient_treatment,
         classification_confidence=(
-            float(place.classification_confidence) if place.classification_confidence is not None else None
+            float(place.classification_confidence)
+            if place.classification_confidence is not None
+            else None
         ),
         classification_evidence=place.classification_evidence,
         discovery_sources=list(place.discovery_sources or []),
         is_relevant=place.is_relevant,
         relevance_reason=place.relevance_reason,
-        confidence_score=float(place.confidence_score) if place.confidence_score is not None else None,
+        confidence_score=float(place.confidence_score)
+        if place.confidence_score is not None
+        else None,
         discovered_via_query=place.discovered_via_query,
         has_photo=bool(place.photo_reference),
         verification_tier=_verification_tier(place),
@@ -4554,9 +4712,10 @@ async def _accepted_direct_llm_website_url(
     probe = SearchProviderResult(rank=1, url=homepage, title="", snippet="")
     if _is_rejected_result(probe):
         return None
-    if settings.maps_census_website_llm_verify_reachable:
-        if not await _verify_website_reachable(homepage):
-            return None
+    if (settings.maps_census_website_llm_verify_reachable) and (
+        not await _verify_website_reachable(homepage)
+    ):
+        return None
     return homepage
 
 
@@ -4740,10 +4899,14 @@ def _discovery_finished(run: MapsCensusRun | Any) -> bool:
         return True
     status = getattr(run, "status", None)
     status_value = status.value if hasattr(status, "value") else status
-    if status_value in {
-        MapsCensusStatus.COMPLETED.value,
-        MapsCensusStatus.COMPLETED_WITH_WARNINGS.value,
-    } and (getattr(run, "places_found", 0) or 0) > 0:
+    if (
+        status_value
+        in {
+            MapsCensusStatus.COMPLETED.value,
+            MapsCensusStatus.COMPLETED_WITH_WARNINGS.value,
+        }
+        and (getattr(run, "places_found", 0) or 0) > 0
+    ):
         return True
     # A crash in a post-discovery stage leaves status=running with no
     # completed_at, which used to deadlock enrichment: the run could not be
@@ -4800,7 +4963,7 @@ async def run_maps_census_job(ctx: dict, run_id: str) -> None:
         # stale-heartbeat watchdog fired while this one was only slow, not
         # dead). Not a failure — the newer execution owns the run now.
         logger.info("maps_census_job_superseded", extra={"run_id": run_id})
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.exception("maps_census_job_failed", extra={"run_id": run_id})
         from app.db.session import AsyncSessionLocal
 
@@ -4824,7 +4987,7 @@ async def refresh_maps_census_websites_job(ctx: dict, run_id: str) -> None:
     logger.info("maps_census_refresh_websites_job_entered", extra={"run_id": run_id})
     try:
         await maps_census_service.run_website_refresh(None, run_id=run_id)
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.exception("maps_census_refresh_websites_job_failed", extra={"run_id": run_id})
         from app.db.session import AsyncSessionLocal
 
@@ -4865,7 +5028,7 @@ async def run_maps_census_enrichment_job(ctx: dict, run_id: str) -> None:
                 "maps_census_enrichment_job_failed_retryable",
                 extra={"run_id": run_id, "error": result.get("error")},
             )
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.exception("maps_census_enrichment_job_failed", extra={"run_id": run_id})
         await persist_enrichment_progress(
             AsyncSessionLocal,
@@ -4891,21 +5054,21 @@ async def run_maps_enrichment_batch_job(ctx: dict, run_id: str) -> None:
     from uuid import uuid4
 
     from app.db.session import AsyncSessionLocal
-    from app.services.scraping.maps_enrichment_cascade_service import maps_enrichment_cascade_service
+    from app.services.scraping.maps_enrichment_cascade_service import (
+        maps_enrichment_cascade_service,
+    )
     from app.services.scraping.maps_enrichment_progress import (
         ENRICHMENT_STATUS_FAILED_RETRYABLE,
         persist_enrichment_progress,
     )
 
     batch_id = uuid4().hex[:12]
-    logger.info(
-        "maps_enrichment_batch_job_entered", extra={"run_id": run_id, "batch_id": batch_id}
-    )
+    logger.info("maps_enrichment_batch_job_entered", extra={"run_id": run_id, "batch_id": batch_id})
     try:
         outcome = await maps_enrichment_cascade_service.run_one_small_batch(
             None, run_id=run_id, batch_id=batch_id
         )
-    except Exception as exc:  # noqa: BLE001 - never let one batch kill the chain silently
+    except Exception as exc:
         logger.exception(
             "maps_enrichment_batch_job_failed", extra={"run_id": run_id, "batch_id": batch_id}
         )
@@ -4951,7 +5114,7 @@ async def reconcile_run_if_drained(run_id: str) -> None:
     try:
         async with AsyncSessionLocal() as db:
             await reconcile_run_finalization(db, run_id=run_id)
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.warning("maps_run_auto_reconcile_failed run_id=%s", run_id, exc_info=True)
 
 
@@ -5027,13 +5190,18 @@ async def recover_maps_census_runs(ctx: dict) -> None:
     enrichment_snapshots: list[dict] = []
     async with AsyncSessionLocal() as db:
         stale = (
-            await db.execute(
-                select(MapsCensusRun).where(
-                    MapsCensusRun.status == MapsCensusStatus.RUNNING,
-                    (MapsCensusRun.heartbeat_at.is_(None)) | (MapsCensusRun.heartbeat_at < cutoff),
+            (
+                await db.execute(
+                    select(MapsCensusRun).where(
+                        MapsCensusRun.status == MapsCensusStatus.RUNNING,
+                        (MapsCensusRun.heartbeat_at.is_(None))
+                        | (MapsCensusRun.heartbeat_at < cutoff),
+                    )
                 )
             )
-        ).scalars().all()
+            .scalars()
+            .all()
+        )
         for run in stale:
             active_cells = int(
                 (
@@ -5081,10 +5249,9 @@ async def recover_maps_census_runs(ctx: dict) -> None:
             # SQLite (tests/local dev) returns naive datetimes even for a
             # DateTime(timezone=True) column — strip tzinfo on both sides so
             # this comparison is correct on SQLite and Postgres alike.
-            if (
-                freshest_cell_heartbeat is not None
-                and freshest_cell_heartbeat.replace(tzinfo=None) >= cutoff.replace(tzinfo=None)
-            ):
+            if freshest_cell_heartbeat is not None and freshest_cell_heartbeat.replace(
+                tzinfo=None
+            ) >= cutoff.replace(tzinfo=None):
                 # A cell is actively being worked right now (its own
                 # heartbeat is fresh, kept warm during the external call by
                 # heartbeat_cb) even though the coarser run-level heartbeat
@@ -5177,13 +5344,17 @@ async def recover_maps_census_runs(ctx: dict) -> None:
         # only increments that counter on full completion, so a campaign that
         # has run several batches but never finished must still be caught here.
         enrichment_candidates = (
-            await db.execute(
-                select(MapsCensusRun).where(
-                    MapsCensusRun.status == MapsCensusStatus.COMPLETED,
-                    MapsCensusRun.enrichment_refresh_completed_at.is_(None),
+            (
+                await db.execute(
+                    select(MapsCensusRun).where(
+                        MapsCensusRun.status == MapsCensusStatus.COMPLETED,
+                        MapsCensusRun.enrichment_refresh_completed_at.is_(None),
+                    )
                 )
             )
-        ).scalars().all()
+            .scalars()
+            .all()
+        )
         for run in enrichment_candidates:
             state = run.processing_state or {}
             ever_started = (
@@ -5205,13 +5376,17 @@ async def recover_maps_census_runs(ctx: dict) -> None:
         lost_queued_ids: list[str] = []
         if redis is not None:
             waiting = (
-                await db.execute(
-                    select(MapsCensusRun).where(
-                        MapsCensusRun.status == MapsCensusStatus.QUEUED,
-                        MapsCensusRun.updated_at < cutoff,
+                (
+                    await db.execute(
+                        select(MapsCensusRun).where(
+                            MapsCensusRun.status == MapsCensusStatus.QUEUED,
+                            MapsCensusRun.updated_at < cutoff,
+                        )
                     )
                 )
-            ).scalars().all()
+                .scalars()
+                .all()
+            )
             for run in waiting:
                 if await _maps_run_job_exists(redis, run.id):
                     continue
@@ -5287,7 +5462,10 @@ async def recover_maps_census_runs(ctx: dict) -> None:
                 "enrichment_stale_watchdog_at": datetime.now(UTC).isoformat(),
             },
         )
-        if settings.maps_census_small_batch_enrichment_enabled and settings.maps_census_two_phase_pipeline_enabled:
+        if (
+            settings.maps_census_small_batch_enrichment_enabled
+            and settings.maps_census_two_phase_pipeline_enabled
+        ):
             await maps_census_service._enqueue_job(
                 "run_maps_enrichment_batch_job",
                 run_id,
@@ -5316,14 +5494,19 @@ async def auto_refresh_maps_census_websites(ctx: dict) -> None:
 
     async with AsyncSessionLocal() as db:
         candidates = (
-            await db.execute(
-                select(MapsCensusRun).where(
-                    MapsCensusRun.status == MapsCensusStatus.COMPLETED,
-                    MapsCensusRun.places_classified_relevant > MapsCensusRun.places_with_website,
-                    MapsCensusRun.website_refresh_attempts < max_attempts,
+            (
+                await db.execute(
+                    select(MapsCensusRun).where(
+                        MapsCensusRun.status == MapsCensusStatus.COMPLETED,
+                        MapsCensusRun.places_classified_relevant
+                        > MapsCensusRun.places_with_website,
+                        MapsCensusRun.website_refresh_attempts < max_attempts,
+                    )
                 )
             )
-        ).scalars().all()
+            .scalars()
+            .all()
+        )
         due_run_ids: list[str] = []
         for run in candidates:
             last_attempt = run.website_refresh_completed_at or run.completed_at

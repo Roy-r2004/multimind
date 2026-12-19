@@ -1,5 +1,14 @@
 import { Link } from "@tanstack/react-router";
-import { ArrowRight, Building2, DollarSign, Grid2x2, MapPin, Search, Trash2 } from "lucide-react";
+import {
+  ArrowRight,
+  BedDouble,
+  Building2,
+  DollarSign,
+  Grid2x2,
+  MapPin,
+  Search,
+  Trash2,
+} from "lucide-react";
 import { CountryOutline } from "@/components/maps/CountryOutline";
 import { MapsRunStatusBadge } from "@/components/maps/MapsRunStatusBadge";
 import { formatCost } from "@/lib/cost";
@@ -92,7 +101,9 @@ export function MapsRunCard({
               </div>
               <p className="mt-1.5 inline-flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-[0.2em] text-white/60">
                 <MapPin className="size-3" />
-                {run.state_code ? `${run.country_code} · ${run.state_name ?? run.state_code}` : run.country_code}
+                {run.state_code
+                  ? `${run.country_code} · ${run.state_name ?? run.state_code}`
+                  : run.country_code}
               </p>
             </div>
             <span className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl bg-white px-3.5 py-2 text-sm font-semibold text-slate-900 shadow-sm transition group-hover:gap-2.5">
@@ -110,6 +121,9 @@ export function MapsRunCard({
             </StatPill>
             <StatPill icon={<Building2 className="size-3.5" />}>
               {run.accepted_facilities_count} eligible rehab centers
+            </StatPill>
+            <StatPill icon={<BedDouble className="size-3.5" />}>
+              {(run.total_beds ?? 0).toLocaleString()} beds
             </StatPill>
             <StatPill icon={<DollarSign className="size-3.5" />}>
               {formatCost(run.total_cost_usd)} spent
