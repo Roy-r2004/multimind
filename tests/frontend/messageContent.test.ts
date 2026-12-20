@@ -27,9 +27,11 @@ test("MessageContent is memoized so unchanged markdown does not reparse", () => 
   assert.match(messageContentSrc, /export const MessageContent = memo\(MessageContentInner\)/);
 });
 
-test("shared tables scroll, resist crushing, and keep long cell content safe", () => {
-  assert.match(messageContentSrc, /overflow-auto rounded-lg border/);
-  assert.match(messageContentSrc, /min-w-\[36rem\] table-auto/);
+test("shared tables wrap in the response flow and keep long cell content safe", () => {
+  assert.match(messageContentSrc, /TABLE_FRAME =\s*"[^"]*rounded-lg border/);
+  assert.doesNotMatch(messageContentSrc, /TABLE_FRAME =\s*"[^"]*(?:max-h-|overflow-auto|overflow-x-auto)/);
+  assert.match(messageContentSrc, /w-full table-fixed/);
+  assert.doesNotMatch(messageContentSrc, /min-w-\[36rem\]/);
   assert.match(messageContentSrc, /\[overflow-wrap:break-word\]/);
   assert.match(messageContentSrc, /\[&_a\]:break-all/);
   assert.match(messageContentSrc, /\[&_code\]:break-all/);

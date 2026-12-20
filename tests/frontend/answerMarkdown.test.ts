@@ -240,7 +240,7 @@ test("a saved answer repairs again from the original stored text", () => {
   assert.ok(afterRefresh.includes(joinedAdls));
 });
 
-test("wide tables stay intact for horizontal scrolling", () => {
+test("wide tables stay intact and wrap to the available response width", () => {
   const header = Array.from({ length: 12 }, (_, index) => `Column ${index + 1}`).join(" | ");
   const delimiter = Array.from({ length: 12 }, () => "---").join(" | ");
   const body = Array.from(
@@ -250,8 +250,9 @@ test("wide tables stay intact for horizontal scrolling", () => {
   const source = `| ${header} |\n| ${delimiter} |\n| ${body} |`;
   assert.equal(presentAnswerMarkdown(source), source);
   assert.equal(cells(source.split("\n")[2]).length, 12);
-  assert.match(messageContentSrc, /min-w-0 max-w-full overflow-auto rounded-lg border/);
-  assert.match(messageContentSrc, /min-w-\[36rem\] table-auto/);
+  assert.match(messageContentSrc, /TABLE_FRAME =\s*"min-w-0 max-w-full rounded-lg border/);
+  assert.match(messageContentSrc, /w-full table-fixed/);
+  assert.doesNotMatch(messageContentSrc, /overflow-auto rounded-lg border/);
   assert.match(stylesSrc, /\.message-content \{\s*max-width: 100%;\s*min-width: 0;\s*\}/);
 });
 
