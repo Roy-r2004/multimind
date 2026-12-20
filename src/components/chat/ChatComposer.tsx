@@ -5,17 +5,15 @@ import {
   useImperativeHandle,
   useRef,
   useState,
-  type KeyboardEvent,
   type ReactNode,
 } from "react";
 import { Loader2, Send, Square } from "lucide-react";
-import { composerValueAfterStop } from "@/lib/chatStop";
 import {
-  TEXTAREA_MAX_HEIGHT_PX,
-  readComposerDraft,
-  transcriptInsertion,
-  writeComposerDraft,
-} from "@/lib/composerInput";
+  ComposerMarkdownEditor,
+  type ComposerMarkdownEditorHandle,
+} from "@/components/chat/ComposerMarkdownEditor";
+import { composerValueAfterStop } from "@/lib/chatStop";
+import { readComposerDraft, writeComposerDraft } from "@/lib/composerInput";
 
 export type ChatComposerHandle = {
   getValue: () => string;
@@ -58,7 +56,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, ChatComposerProps>(fu
   const [input, setInput] = useState("");
   const inputRef = useRef(input);
   const draftStorageKeyRef = useRef(draftStorageKey);
-  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const editorRef = useRef<ComposerMarkdownEditorHandle | null>(null);
 
   inputRef.current = input;
   draftStorageKeyRef.current = draftStorageKey;
@@ -69,87 +67,70 @@ export const ChatComposer = forwardRef<ChatComposerHandle, ChatComposerProps>(fu
   }, []);
 
   useEffect(() => {
-    setInput(readComposerDraft(draftStorageKey));
+    const draft = readComposerDraft(draftStorageKey);
+    setInput(draft);
+    let cancelled = false;
+    const applyDraft = () => {
+      if (cancelled) return;
+      if (editorRef.current) {
+        editorRef.current.setMarkdown(draft);
+        return;
+      }
+      window.requestAnimationFrame(applyDraft);
+    };
+    applyDraft();
+    return () => {
+      cancelled = true;
+    };
   }, [draftStorageKey]);
-
-  useEffect(() => {
-    const el = textareaRef.current;
-    if (!el) return;
-    el.style.height = "auto";
-    el.style.height = `${Math.min(el.scrollHeight, TEXTAREA_MAX_HEIGHT_PX)}px`;
-  }, [input]);
 
   useImperativeHandle(
     ref,
     () => ({
-      getValue: () => inputRef.current,
+      getValue: () => editorRef.current?.getMarkdown() ?? inputRef.current,
       setValue: (value: string) => {
         persistValue(value);
+        editorRef.current?.setMarkdown(value);
       },
       replaceValue: (value: string) => {
         setInput(value);
+        editorRef.current?.setMarkdown(value);
       },
       insertTranscript: (transcriptValue: string) => {
-        const transcript = transcriptValue.trim();
-        if (!transcript) return false;
-
-        const textarea = textareaRef.current;
-        const selectionStart = textarea ? textarea.selectionStart : null;
-        const selectionEnd = textarea ? textarea.selectionEnd : null;
-        let cursorPosition: number | null = null;
-
-        setInput((current) => {
-          const next = transcriptInsertion(current, transcript, selectionStart, selectionEnd);
-          cursorPosition = next.cursor;
-          writeComposerDraft(draftStorageKeyRef.current, next.value);
-          return next.value;
+        const inserted = editorRef.current?.insertTranscript(transcriptValue) ?? false;
+        if (!inserted) return false;
+        const next = editorRef.current?.getMarkdown() ?? inputRef.current;
+        persistValue(next);
+        window.requestAnimationFrame(() => {
+          editorRef.current?.focus();
         });
-
-        if (typeof window !== "undefined") {
-          window.requestAnimationFrame(() => {
-            const currentTextarea = textareaRef.current;
-            if (!currentTextarea || cursorPosition === null) return;
-            currentTextarea.focus();
-            currentTextarea.setSelectionRange(cursorPosition, cursorPosition);
-          });
-        }
         return true;
       },
       restoreAfterStop: (stoppedPrompt: string) => {
         const restored = composerValueAfterStop(inputRef.current, stoppedPrompt);
         if (restored !== inputRef.current) {
           persistValue(restored);
+          editorRef.current?.setMarkdown(restored);
         }
       },
       focus: () => {
-        textareaRef.current?.focus();
+        editorRef.current?.focus();
       },
     }),
     [persistValue],
   );
 
-  function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
-    if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
-      event.preventDefault();
-      if (!input.trim() || submitBlocked) return;
-      onSend();
-    }
-  }
-
   return (
     <div className="rounded-[1.35rem] border border-border/90 bg-card/95 shadow-[0_8px_28px_oklch(0.45_0.04_240/0.08)] ring-1 ring-primary/5">
-      <textarea
-        ref={textareaRef}
-        value={input}
-        onChange={(event) => persistValue(event.target.value)}
-        onKeyDown={onKeyDown}
-        rows={2}
+      <ComposerMarkdownEditor
+        ref={editorRef}
+        initialMarkdown={input}
+        contentKey={draftStorageKey}
         disabled={disabled}
-        spellCheck={true}
-        autoCorrect="on"
-        autoCapitalize="sentences"
         placeholder={placeholder}
-        className="block max-h-[280px] min-h-[3.5rem] w-full resize-none overflow-y-auto rounded-[1.35rem] bg-transparent px-4 pt-3 pb-2 text-lg outline-none placeholder:text-muted-foreground disabled:opacity-50"
+        submitBlocked={submitBlocked}
+        onMarkdownChange={persistValue}
+        onSend={onSend}
       />
       <div className="flex flex-wrap items-center gap-1 px-2 pb-2">
         {startActions}

@@ -1,6 +1,6 @@
 /** Composer text helpers that do not depend on ChatPage state. */
 
-export const TEXTAREA_MAX_HEIGHT_PX = 280;
+export const TEXTAREA_MAX_HEIGHT_PX = 360;
 
 export function composerDraftStorageKey(chatId: string | null | undefined): string {
   return `multimind:draft:${chatId ?? "new"}`;
