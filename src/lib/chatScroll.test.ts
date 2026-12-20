@@ -32,6 +32,9 @@ function withChildren(target: FakeElement, matcher: (c: FakeElement) => boolean)
     if (sel.includes("data-verdict-synthesis") || sel.includes('[id^="verdict-"]')) {
       return target.children.find(matcher) ?? null;
     }
+    if (sel.includes("data-single-ai-answer") || sel.includes('[id^="answer-"]')) {
+      return target.children.find((child) => child.id.startsWith("answer-")) ?? null;
+    }
     return null;
   };
   return target;
@@ -64,6 +67,23 @@ describe("findTurnScrollTarget / findVerdictSynthesisElement", () => {
     vi.stubGlobal("document", fakeDocument([turn]));
 
     expect(findTurnScrollTarget("c")?.id).toBe("turn-c");
+  });
+
+  it("targets a single-AI answer when the turn has no verdict", () => {
+    const answer = el("answer-a1", 360, 240);
+    const turn = withChildren(el("turn-s", 200, 500, [answer]), () => false);
+    vi.stubGlobal("document", fakeDocument([turn]));
+
+    expect(findTurnScrollTarget("s")?.id).toBe("answer-a1");
+  });
+
+  it("prefers the verdict over a single-AI answer on the same turn", () => {
+    const answer = el("answer-a2", 360, 240);
+    const verdict = el("verdict-v2", 640, 300);
+    const turn = withChildren(el("turn-d", 200, 900, [answer, verdict]), (c) => c.id === "verdict-v2");
+    vi.stubGlobal("document", fakeDocument([turn]));
+
+    expect(findTurnScrollTarget("d")?.id).toBe("verdict-v2");
   });
 
   it("returns null for a turn that isn't rendered", () => {
@@ -138,6 +158,23 @@ describe("scrollThreadToTurn", () => {
       { top: 700, behavior: "smooth" },
       { top: 700, behavior: "auto" },
     ]);
+  });
+
+  it("scrolls a single-AI turn to the AI response", () => {
+    const answer = el("answer-a9", 520, 180);
+    const turn = withChildren(el("turn-y", 300, 700, [answer]), () => false);
+    vi.stubGlobal("document", fakeDocument([turn]));
+    vi.stubGlobal("getComputedStyle", () => ({ scrollMarginTop: "0px" }));
+
+    const calls: Array<{ top: number }> = [];
+    const thread = {
+      scrollTop: 0,
+      getBoundingClientRect: () => ({ top: 0 }),
+      scrollTo: (opts: { top: number }) => calls.push(opts),
+    } as unknown as HTMLElement;
+
+    expect(scrollThreadToTurn(thread, "y", "smooth")?.id).toBe("answer-a9");
+    expect(calls).toEqual([{ top: 520, behavior: "smooth" }]);
   });
 
   it("returns null and does not call scrollTo when the turn isn't rendered", () => {
