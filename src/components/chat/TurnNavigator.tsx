@@ -6,7 +6,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { chatTurnElementId, scrollThreadToTurn } from "@/lib/chatScroll";
+import { chatTurnElementId, findTurnScrollTarget, scrollThreadToTurn } from "@/lib/chatScroll";
 import {
   buildTurnNavigatorItems,
   clampTurnNavigatorIndex,
@@ -102,7 +102,8 @@ export function TurnNavigator({ turns, threadRef, className }: Props) {
           scrollThreadToTurn(thread, item.turnId, "smooth");
           return;
         }
-        const target = document.getElementById(chatTurnElementId(item.turnId));
+        const target =
+          findTurnScrollTarget(item.turnId) ?? document.getElementById(chatTurnElementId(item.turnId));
         target?.scrollIntoView({ behavior: "smooth", block: "start" });
       });
     },

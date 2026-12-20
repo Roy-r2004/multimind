@@ -286,11 +286,27 @@ export function findPinnedContentElement(
 
 /**
  * Resolve the scroll destination for a turn: its Verdict heading when one
- * has rendered, else the turn's own top. Shared by every navigation entry
- * point (Previous/Next arrows and the jump dropdown) so they never disagree.
+ * has rendered, else a single-AI answer, else the turn's own top. Shared by
+ * every navigation entry point (Previous/Next arrows and the jump dropdown)
+ * so they never disagree.
  */
 export function findTurnScrollTarget(turnId: string): HTMLElement | null {
-  return findVerdictSynthesisElement(null, turnId);
+  const turn = document.getElementById(chatTurnElementId(turnId));
+  if (!turn) return null;
+  const verdict = turn.querySelector(
+    '[data-verdict-synthesis="true"], [id^="verdict-"]',
+  ) as HTMLElement | null;
+  if (verdict) return verdict;
+  const singleAiAnswer = turn.querySelector(
+    '[data-single-ai-answer="true"], [id^="answer-"]',
+  ) as HTMLElement | null;
+  if (singleAiAnswer) return singleAiAnswer;
+  const answerLayout = turn.querySelector("[data-chat-answer-layout]");
+  if (answerLayout?.childElementCount === 1) {
+    const onlyAnswer = answerLayout.firstElementChild;
+    if (onlyAnswer instanceof HTMLElement) return onlyAnswer;
+  }
+  return turn;
 }
 
 /**
@@ -311,7 +327,7 @@ export function scrollThreadToTop(
   thread.scrollTo({ top: nextTop, behavior });
 }
 
-/** Scroll a thread to a turn's Verdict (or its top, if no Verdict yet). */
+/** Scroll a thread to a turn's Verdict, single-AI answer, or its top. */
 export function scrollThreadToTurn(
   thread: HTMLElement,
   turnId: string,
