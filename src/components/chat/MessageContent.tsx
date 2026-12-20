@@ -30,13 +30,12 @@ type MessageContentProps = {
 };
 
 /**
- * Tables scroll in their own box so the header row can stay pinned above long bodies. 22rem is
- * the chat header, composer and pinned title (32rem on phones), so a whole box still fits.
+ * Tables grow with their rows and wrap cell text so the conversation scroller is the only
+ * scrollbar. Column widths share the available response width.
  */
-const TABLE_SCROLLER =
-  "isolate max-h-[max(12rem,min(60dvh,100dvh-22rem))] max-sm:max-h-[max(12rem,100dvh-32rem)] min-w-0 max-w-full overflow-auto rounded-lg border border-border bg-card outline-none focus-visible:ring-2 focus-visible:ring-ring/40";
+const TABLE_FRAME = "min-w-0 max-w-full rounded-lg border border-border bg-card";
 const TABLE =
-  "w-full min-w-[36rem] table-auto border-separate border-spacing-0 text-left [&_tbody_tr:nth-child(even)]:bg-muted/30 [&_tbody_tr:last-child>td]:border-b-0";
+  "w-full table-fixed border-separate border-spacing-0 text-left [&_tbody_tr:nth-child(even)]:bg-muted/30 [&_tbody_tr:last-child>td]:border-b-0";
 
 const SECTION_SPACING = {
   default: { h1: "mt-4", h2: "mt-3", h3: "mt-3", h4: "mt-2" },
@@ -214,20 +213,19 @@ function buildComponents(compact: boolean, variant: "default" | "verdict" = "def
       <div
         role="region"
         aria-label="Table"
-        tabIndex={0}
-        className={cn(isVerdict ? "mb-5 mt-1" : "mb-3", TABLE_SCROLLER, "last:mb-0")}
+        className={cn(isVerdict ? "mb-5 mt-1" : "mb-3", TABLE_FRAME, "last:mb-0")}
       >
         <table className={cn(TABLE, codeSize)}>{children}</table>
       </div>
     ),
     thead: ({ children }) => <thead>{children}</thead>,
     th: ({ children }) => (
-      <th className="sticky top-0 z-10 break-words border-b border-border bg-muted px-3 py-2 font-semibold whitespace-normal text-foreground [overflow-wrap:break-word] [&_a]:break-all [&_code]:break-all">
+      <th className="sticky top-0 z-10 min-w-0 break-words border-b border-border bg-muted px-3 py-2 font-semibold whitespace-normal text-foreground [overflow-wrap:break-word] [&_a]:break-all [&_code]:break-all">
         {children}
       </th>
     ),
     td: ({ children }) => (
-      <td className="break-words border-b border-border/60 px-3 py-2 align-top whitespace-normal [overflow-wrap:break-word] [&_a]:break-all [&_code]:break-all">
+      <td className="min-w-0 break-words border-b border-border/60 px-3 py-2 align-top whitespace-normal [overflow-wrap:break-word] [&_a]:break-all [&_code]:break-all">
         {children}
       </td>
     ),
@@ -284,7 +282,7 @@ function createVerdictComponents(sourceMarkdown: string): Components {
             {copied ? "Copied" : "Copy"}
           </button>
         </div>
-        <div role="region" aria-label="Table" tabIndex={0} className={TABLE_SCROLLER}>
+        <div role="region" aria-label="Table" className={TABLE_FRAME}>
           <table ref={tableRef} className={cn(TABLE, "text-[0.8125rem]")}>
             {children}
           </table>

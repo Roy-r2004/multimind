@@ -72,9 +72,10 @@ test("chat and shared answers pin section titles; their cards must not trap the 
   assert.match(shared, /overflow-clip rounded-2xl/);
 });
 
-test("answer tables scroll in their own box under an opaque pinned header", () => {
+test("answer tables stay in the conversation flow under an opaque pinned header", () => {
   const source = read("src/components/chat/MessageContent.tsx");
-  assert.match(source, /TABLE_SCROLLER =\s*"[^"]*max-h-\[[^"]*overflow-auto/);
+  assert.match(source, /TABLE_FRAME =\s*"[^"]*rounded-lg border/);
+  assert.doesNotMatch(source, /TABLE_FRAME =\s*"[^"]*(?:max-h-|overflow-auto)/);
   assert.match(source, /<th className="sticky top-0 [^"]*bg-muted /);
   // Collapsed borders scroll away from a sticky cell.
   assert.doesNotMatch(source, /border-collapse/);

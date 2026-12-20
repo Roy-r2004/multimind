@@ -65,8 +65,8 @@ test("Preview uses MessageContent table markup instead of raw pipes", () => {
   assert.match(messageContentSrc, /thead: \(\{ children \}\) =>/);
   assert.match(messageContentSrc, /<th /);
   assert.match(messageContentSrc, /<td /);
-  assert.match(messageContentSrc, /overflow-auto rounded-lg border/);
-  assert.match(messageContentSrc, /min-w-\[36rem\] table-auto/);
+  assert.match(messageContentSrc, /rounded-lg border border-border bg-card/);
+  assert.match(messageContentSrc, /w-full table-fixed/);
   assert.match(editorSrc, /min-w-0 overflow-x-auto/);
   assert.doesNotMatch(
     editorSrc.slice(editorSrc.indexOf("library-document-preview")),

@@ -35,6 +35,8 @@ from app.db.models import (
     Verdict,
 )
 from app.llm.orchestrator import (
+    COUNCIL_MAX_TOKENS,
+    COUNCIL_VERDICT_LLM_TIMEOUT_SECONDS,
     VERDICT_DEFAULT_REASON,
     VERDICT_MAX_TOKENS,
     TurnContext,
@@ -58,11 +60,15 @@ class ScriptedProvider:
         self.answer_calls = 0
         self.answer_max_tokens: list[int] = []
         self.verdict_max_tokens: list[int] = []
+        self.answer_timeouts: list[float | None] = []
+        self.verdict_timeouts: list[float | None] = []
 
-    async def complete(self, *, system: str, user: str, model: str, max_tokens: int = 4096, **_kwargs):
+    async def complete(self, *, system: str, user: str, model: str, max_tokens: int = 4096, **kwargs):
+        timeout = kwargs.get("timeout")
         if user == VERDICT_USER_PROMPT:
             self.verdict_calls += 1
             self.verdict_max_tokens.append(max_tokens)
+            self.verdict_timeouts.append(timeout)
             step = (
                 self._verdict_script.pop(0)
                 if self._verdict_script
@@ -75,6 +81,7 @@ class ScriptedProvider:
             return LLMResponse(text=step, tokens_input=10, tokens_output=5)
         self.answer_calls += 1
         self.answer_max_tokens.append(max_tokens)
+        self.answer_timeouts.append(timeout)
         return LLMResponse(
             text=self.answer_text or f"Answer from {model}",
             tokens_input=10,
@@ -244,8 +251,14 @@ async def test_multi_model_still_calls_referee_and_persists_verdict_cost(env, mo
     assert provider.answer_calls == 2
     assert provider.verdict_calls == 1
     assert VERDICT_MAX_TOKENS == 50_000
+    assert COUNCIL_MAX_TOKENS == 50_000
     assert provider.answer_max_tokens == [50_000, 50_000]
     assert provider.verdict_max_tokens == [50_000]
+    assert provider.answer_timeouts == [
+        COUNCIL_VERDICT_LLM_TIMEOUT_SECONDS,
+        COUNCIL_VERDICT_LLM_TIMEOUT_SECONDS,
+    ]
+    assert provider.verdict_timeouts == [COUNCIL_VERDICT_LLM_TIMEOUT_SECONDS]
     assert turn.status == TurnStatus.COMPLETED
     assert len(answers) == 2
     assert verdict is not None

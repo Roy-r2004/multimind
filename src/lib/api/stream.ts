@@ -65,7 +65,9 @@ export async function pollTurnUntilComplete(
     isTurnDeleted?: (turnId: string) => boolean;
   },
 ): Promise<ApiTurn | TurnStreamResult> {
-  const maxAttempts = options?.maxAttempts ?? 120;
+  // Match the Council/Verdict generation window so a dropped SSE stream can
+  // still wait for a long reply instead of giving up after four minutes.
+  const maxAttempts = options?.maxAttempts ?? 900;
   const intervalMs = options?.intervalMs ?? 2000;
   const emitProgress = options?.emitProgress ?? true;
 

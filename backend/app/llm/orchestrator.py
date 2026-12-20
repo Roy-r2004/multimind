@@ -60,6 +60,9 @@ TURN_FAILED_MESSAGE = "Turn failed."
 VERDICT_MAX_ATTEMPTS = 2
 VERDICT_MAX_TOKENS = 50_000
 COUNCIL_MAX_TOKENS = 50_000
+# Long Council and Verdict replies can approach the 50k output ceiling. The
+# default 120s provider timeout is too short for those generations.
+COUNCIL_VERDICT_LLM_TIMEOUT_SECONDS = 900.0
 SECTION_READ_MAX_TOKENS = 800
 VERDICT_DEFAULT_REASON = "Synthesized from model responses."
 ULTIMATE_MODEL_SET_ID = "set-7edaefc8"
@@ -880,6 +883,7 @@ class TurnOrchestrator:
                                     user=ctx.user_message,
                                     model=model.provider_model,
                                     max_tokens=max_tokens,
+                                    timeout=COUNCIL_VERDICT_LLM_TIMEOUT_SECONDS,
                                 ),
                             )
                             break
@@ -953,6 +957,7 @@ class TurnOrchestrator:
                                     user=ctx.user_message,
                                     model=candidate,
                                     max_tokens=candidate_max_tokens,
+                                    timeout=COUNCIL_VERDICT_LLM_TIMEOUT_SECONDS,
                                     allow_provider_fallbacks=True,
                                 ),
                             )
@@ -1268,6 +1273,7 @@ class TurnOrchestrator:
                                     user="Produce the verdict JSON now.",
                                     model=verdict_model.provider_model,
                                     max_tokens=verdict_max_tokens,
+                                    timeout=COUNCIL_VERDICT_LLM_TIMEOUT_SECONDS,
                                 ),
                             )
                             break
