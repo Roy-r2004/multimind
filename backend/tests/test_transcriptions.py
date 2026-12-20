@@ -327,6 +327,34 @@ def test_unexpected_model_exception_returns_safe_500(client):
     assert "CUDA" not in str(body)
 
 
+@pytest.mark.parametrize("duration", [1200, 1200.1])
+def test_probe_twenty_minute_boundary(monkeypatch, tmp_path, duration):
+    settings = make_settings(tmp_path, transcription_max_duration_seconds=1200)
+    monkeypatch.setattr(transcriptions, "get_settings", lambda: settings)
+
+    class FakeContainer:
+        streams = [SimpleNamespace(type="audio")]
+
+        def __init__(self):
+            self.duration = duration * 1_000_000
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def demux(self, _streams):
+            return [SimpleNamespace(decode=lambda: [SimpleNamespace(pts=None)])]
+
+    monkeypatch.setitem(sys.modules, "av", SimpleNamespace(open=lambda _: FakeContainer()))
+    if duration > 1200:
+        with pytest.raises(AudioTooLongError):
+            transcriptions.inspect_audio_duration(tmp_path / "recording.webm")
+    else:
+        assert transcriptions.inspect_audio_duration(tmp_path / "recording.webm") == 1200
+
+
 def test_probe_rejects_missing_audio_stream(monkeypatch, tmp_path):
     class FakeContainer:
         duration = None

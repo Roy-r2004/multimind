@@ -193,7 +193,7 @@ function IconButton({
 export function VoiceRecorderButton({
   auth,
   disabled = false,
-  maxDurationSeconds = 1800,
+  maxDurationSeconds = 1200,
   onTranscript,
   onRecordingStateChange,
 }: VoiceRecorderButtonProps) {
