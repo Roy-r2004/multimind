@@ -1,11 +1,15 @@
 import { memo, useMemo, useRef, useState, type ReactNode } from "react";
 import { Check, Copy } from "lucide-react";
 import ReactMarkdown, { type Components, type ExtraProps } from "react-markdown";
+import type { PluggableList } from "unified";
+import rehypeKatex from "rehype-katex";
 import remarkBreaks from "remark-breaks";
 import remarkGfm from "remark-gfm";
+import remarkMath from "remark-math";
 import { toast } from "sonner";
 import { presentAnswerMarkdown } from "@/lib/answerMarkdown";
 import { groupAnswerSections } from "@/lib/answerSections";
+import { presentMathMarkdown } from "@/lib/mathMarkdown";
 import { copyRichContent } from "@/lib/richClipboard";
 import { cn } from "@/lib/utils";
 import { verdictTablePlainText } from "@/lib/verdictTableCopy";
@@ -297,8 +301,18 @@ function createVerdictComponents(sourceMarkdown: string): Components {
   };
 }
 
-const REHYPE_PLUGINS = [preserveOrderedListValues];
-const REHYPE_PLUGINS_WITH_SECTIONS = [preserveOrderedListValues, groupAnswerSections];
+const KATEX_OPTIONS = {
+  strict: "ignore" as const,
+  errorColor: "var(--destructive)",
+  trust: false,
+};
+const REMARK_PLUGINS: PluggableList = [remarkGfm, remarkMath, remarkBreaks];
+const REHYPE_PLUGINS: PluggableList = [[rehypeKatex, KATEX_OPTIONS], preserveOrderedListValues];
+const REHYPE_PLUGINS_WITH_SECTIONS: PluggableList = [
+  [rehypeKatex, KATEX_OPTIONS],
+  preserveOrderedListValues,
+  groupAnswerSections,
+];
 
 function normalizeMessageText(text: string): string {
   const cleaned = text
@@ -306,7 +320,7 @@ function normalizeMessageText(text: string): string {
     .replace(/&nbsp;/gi, " ")
     .replace(/\r\n/g, "\n")
     .replace(/\r/g, "\n");
-  return presentAnswerMarkdown(cleaned);
+  return presentAnswerMarkdown(presentMathMarkdown(cleaned));
 }
 
 function MessageContentInner({
@@ -337,7 +351,7 @@ function MessageContentInner({
       )}
     >
       <ReactMarkdown
-        remarkPlugins={[remarkGfm, remarkBreaks]}
+        remarkPlugins={REMARK_PLUGINS}
         rehypePlugins={stickyHeadings ? REHYPE_PLUGINS_WITH_SECTIONS : REHYPE_PLUGINS}
         components={components}
       >

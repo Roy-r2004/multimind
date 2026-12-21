@@ -1,6 +1,7 @@
 @import "tailwindcss" source(none);
 @source "../src";
 @import "tw-animate-css";
+@import "katex/dist/katex.min.css";
 
 @custom-variant dark (&:is(.dark *));
 
@@ -291,6 +292,33 @@
   .message-content pre code {
     background: transparent;
     padding: 0;
+  }
+
+  .message-content .katex,
+  .message-content .katex-display {
+    color: inherit;
+    overflow-wrap: normal;
+    word-break: normal;
+  }
+
+  .message-content .katex {
+    font-size: 1.05em;
+  }
+
+  .message-content .katex-display {
+    max-width: 100%;
+    margin: 0.85em 0;
+    overflow-x: auto;
+    overflow-y: hidden;
+  }
+
+  .message-content .katex-error {
+    color: var(--destructive);
+  }
+
+  .dark .message-content .katex,
+  .dark .message-content .katex-display {
+    color: inherit;
   }
 
   /* Chat composer live Markdown, matching Library Preview / verdict typography. */
