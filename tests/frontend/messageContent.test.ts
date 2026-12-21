@@ -40,6 +40,6 @@ test("shared tables wrap in the response flow and keep long cell content safe", 
 });
 
 test("the existing Markdown parser and long-answer behavior stay in place", () => {
-  assert.match(messageContentSrc, /remarkPlugins=\{\[remarkGfm, remarkBreaks\]\}/);
+  assert.match(messageContentSrc, /remarkGfm, remarkMath, remarkBreaks/);
   assert.doesNotMatch(chatSrc, /max-h[^\n]+turn\.verdict\.text/);
 });

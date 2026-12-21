@@ -302,8 +302,8 @@ test("ordinary answers and carriage returns stay stable", () => {
 });
 
 test("Copy, Pin, Verdict, and Council still render the stored answer", () => {
-  assert.match(messageContentSrc, /presentAnswerMarkdown\(cleaned\)/);
-  assert.match(messageContentSrc, /remarkPlugins=\{\[remarkGfm, remarkBreaks\]\}/);
+  assert.match(messageContentSrc, /presentAnswerMarkdown\(presentMathMarkdown\(cleaned\)\)/);
+  assert.match(messageContentSrc, /remarkGfm, remarkMath, remarkBreaks/);
   assert.match(chatSrc, /<MessageContent stickyHeadings>\{a\?\.text \?\? ""\}<\/MessageContent>/);
   assert.match(chatSrc, /<MessageContent variant="verdict" stickyHeadings>\{turn\.verdict\.text\}<\/MessageContent>/);
   assert.match(chatSrc, /text=\{singleAi\.copyText\}/);
